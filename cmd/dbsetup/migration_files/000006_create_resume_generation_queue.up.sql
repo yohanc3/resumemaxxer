@@ -4,13 +4,11 @@ CREATE TABLE IF NOT EXISTS resume_generation_queue(
     subscriber_id UUID NOT NULL,
     company_name TEXT NOT NULL,
     job_posting_url TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'enqueued' CHECK (
+    status TEXT NOT NULL DEFAULT 'create_tailored_resume' CHECK (
         status IN (
-            'enqueued',
-            'processing_resume',
-            'completed_resume',
-            'delivering',
-            'delivered',
+            'create_tailored_resume',
+            'deliver',
+            'done',
             'failed'
         )
     ),
