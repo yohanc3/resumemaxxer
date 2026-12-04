@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -16,12 +18,14 @@ import (
 
 type ObjectStorage interface {
 	Put(ctx context.Context, fileBytes []byte, objectKey string, mimeType string) (string, error)
-	Get(filename string) (string, error)
+	Get(ctx context.Context, objectKey string) ([]byte, error)
+	GetPresignedURL(ctx context.Context, objectKeyBase string) (string, error)
 	Delete(filename string) (string, error)
 }
 
 type R2 struct {
 	r2Client        *s3.Client
+	r2PresignClient *s3.PresignClient
 	bucketName      string
 	accessKeyID     string
 	secretAccessKey string
@@ -29,24 +33,58 @@ type R2 struct {
 }
 
 // Uploads a given file, with the given filename (string),
-func (o R2) Put(ctx context.Context, fileBytes []byte, objectKey string, mimeType string) (string, error) {
+func (o *R2) Put(ctx context.Context, fileBytes []byte, objectKey string, mimeType string) (string, error) {
 	res, err := o.r2Client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(o.bucketName),
-		Key:    aws.String(objectKey),
-		Body:   bytes.NewReader(fileBytes),
+		Bucket:      aws.String(o.bucketName),
+		Key:         aws.String(objectKey),
+		Body:        bytes.NewReader(fileBytes),
 		ContentType: aws.String(mimeType),
 	})
 
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) && apiErr != nil {
-		return "", fmt.Errorf("error when uploading file")
+		return "", fmt.Errorf("error when uploading file: %w", apiErr)
+	} else if err != nil {
+		return "", err
 	}
 
 	return aws.ToString(res.ETag), nil
 }
 
-func (o R2) Get(filename string) (string, error) {
-	return "", errors.New("R2 Get not implemented")
+func (o *R2) Get(ctx context.Context, objectKey string) ([]byte, error) {
+	res, err := o.r2Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: &o.bucketName,
+		Key:    &objectKey,
+	})
+
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		return nil, fmt.Errorf("error when getting object: %w", apiErr)
+	} else if err != nil {
+		return nil, err
+	}
+
+	result, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	return result, nil
+}
+
+func (o *R2) GetPresignedURL(ctx context.Context, objectKeyBase string) (string, error) {
+	res, err := o.r2PresignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(o.bucketName),
+		Key: aws.String(objectKeyBase),
+	}, func (opts *s3.PresignOptions) {
+		opts.Expires = 120 * time.Minute	
+	})
+
+	if err != nil {
+		return "", err
+	}
+
+	return res.URL, nil
 }
 
 func (o R2) Delete(filename string) (string, error) {
@@ -58,7 +96,10 @@ func NewR2(ctx context.Context, bucketName, accessKeyID, secretAccessKey, accoun
 	if err != nil {
 		return nil, fmt.Errorf("error when creating r2 client: %w", err)
 	}
-	return &R2{r2Client: r2Client, bucketName: bucketName, accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, accountID: accountID}, nil
+
+	r2PresignClient := s3.NewPresignClient(r2Client)
+
+	return &R2{r2Client: r2Client, bucketName: bucketName, accessKeyID: accessKeyID, secretAccessKey: secretAccessKey, accountID: accountID, r2PresignClient: r2PresignClient}, nil
 }
 
 func newR2Client(ctx context.Context, accountID, accessKey, secretKey, bucketName string) (*s3.Client, error) {
@@ -73,7 +114,7 @@ func newR2Client(ctx context.Context, accountID, accessKey, secretKey, bucketNam
 
 	return s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.BaseEndpoint = aws.String(
-			fmt.Sprintf("https://%s.r2.cloudflarestorage.com/%s", accountID, bucketName),
+			fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountID),
 		)
 	}), nil
 }
