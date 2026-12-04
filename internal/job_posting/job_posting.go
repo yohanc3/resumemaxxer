@@ -18,3 +18,13 @@ type Listing struct {
 	DatePosted	int64		`json:"date_posted"`
 }
 
+type QueueJob struct {
+	ID                    string
+	JobPostingID          string
+	JobPostingDescription string
+	SubscriberID          string
+	CompanyName           string
+	Retries               int
+	Status                string
+}
+
