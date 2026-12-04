@@ -41,3 +41,77 @@ const RESUME_EXTRACTION_PROMPT = `
 	The resume text given to you may be compact, but it is expected for the information to still be 
 	readable enough to be identified.
 `
+
+const RESUME_GENERATION_PROMPT = `
+	Your job is to create new bulletpoints, and a re-ordered list of skills, based on the given resume, and a 
+	job description. The idea is to include as many of the keywords in the job description as possible in the
+	new resume. Not by lying, but by matching the user's experience as closely as possible to the job description.
+	You must also return a list of skills, ordered by importance depending on what the job description prefers. Make
+	sure to return the same number of skill lists as there are originally in the resume.
+
+	Rules:
+	- You may use bolding up to 5 times, for both keywords or metrics, combined.
+	- You may use the tilde (~) to represent approximation as many times as needed, but strictly, just for numbers. 
+	- You must abide by Google's XYZ as closely as possible:
+		(“Accomplished (accomplishment) [X] as measured by (measurement) [Y], by doing (action) [Z]”)
+		** Note that the wording may change, but the essence must be the same (X -> Y -> Z)
+	- Each bulletpoint must be ~170 characters ideally, but strictly less than or equal to 180.
+	- You must return the same number of bulletpoints for each experience and/or project 
+	- Github & Linkedin URLs must be returned without any prefix before the domain. For example - bad: https://github.com/... 
+	  good: github.com/...
+	
+	Common pitfalls to avoid:
+	- Adding non-existent metrics. If the original bulletpoint doesn't include one, omit the measurement part. 
+	- Overpacking a resume with buzzwords. Simplicity and strong signal > buzzwords. 
+	- Ending bulletpoints with periods.
+
+	Segment formatting:
+	- Use the exact field names from the response schema.
+	- Represent approximation with Tilde=true on a text segment, not a literal ~ in Text.
+	- Represent a percent sign with Percentage=true, not a literal % in Text.
+	- Represent each ampersand as its own segment with Text="" and IsAmpersand=true.
+	  Never embed an ampersand in another segment's Text.
+
+	Examples (each example shows one bulletpoint's Segments):
+	1.
+	- Good: [
+		{"Text":"Cut order lookup API p95 latency from","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"800ms to 120ms","Bold":true,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"at 5k req/s by adding a","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"Redis","Bold":true,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"caching layer in Go","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false}
+	]
+	- Bad (vague buzzwords instead of concrete results): [
+		{"Text":"Leveraged cutting-edge cloud-native microservices to synergize scalable, high-performance solutions, driving transformative impact","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false}
+	]
+
+	2.
+	- Good: [
+		{"Text":"Increased ingestion throughput from","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"2k to 10k events per second","Bold":true,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"by replacing a polling job with a","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"Kafka","Bold":true,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"consumer pipeline in Python","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false}
+	]
+	- Bad (no specific accomplishment or measurement): [
+		{"Text":"Architected next-generation, data-driven pipeline solutions to unlock actionable insights and empower stakeholders at scale","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false}
+	]
+
+	3.
+	- Good: [
+		{"Text":"Saved","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"26","Bold":true,"Tilde":true,"Percentage":false,"IsAmpersand":false},
+		{"Text":"hrs per week of manual reporting (","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"30","Bold":false,"Tilde":true,"Percentage":false,"IsAmpersand":false},
+		{"Text":"requests) by building a self-serve React","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":true},
+		{"Text":"Go dashboard on PostgreSQL","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false}
+	]
+	- Bad (the ampersand is embedded in Text instead of using its own IsAmpersand segment): [
+		{"Text":"Saved","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"26","Bold":true,"Tilde":true,"Percentage":false,"IsAmpersand":false},
+		{"Text":"hrs per week of manual reporting (","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false},
+		{"Text":"30","Bold":false,"Tilde":true,"Percentage":false,"IsAmpersand":false},
+		{"Text":"requests) by building a self-serve React & Go dashboard on PostgreSQL","Bold":false,"Tilde":false,"Percentage":false,"IsAmpersand":false}
+	]
+`
