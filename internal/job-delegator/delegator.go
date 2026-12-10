@@ -8,22 +8,35 @@ import (
 	"sync"
 	"time"
 
+	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
+	resumecompiler "github.com/yohanc3/resumemaxxer/internal/resume-compiler"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
+	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
 )
 
 type jobDelegator struct {
-	db            *sql.DB
-	interval      time.Duration
-	resumeBuilder *resumehandler.ResumeHandler
-	wg            sync.WaitGroup
-	sem           chan struct{}
+	db             *sql.DB
+	interval       time.Duration
+	resumeBuilder  *resumehandler.ResumeHandler
+	resumeCompiler *resumecompiler.ResumeCompiler
+	objectstorage  objectstorage.ObjectStorage
+	wg             sync.WaitGroup
+	sem            chan struct{}
 }
 
-func NewJobDelegator(db *sql.DB, interval time.Duration, resumeBuilder *resumehandler.ResumeHandler, SEMAPHORE_LENGTH int) *jobDelegator {
+func NewJobDelegator(
+	db *sql.DB,
+	interval time.Duration,
+	resumeBuilder *resumehandler.ResumeHandler,
+	resumeCompiler *resumecompiler.ResumeCompiler,
+	objectStorage objectstorage.ObjectStorage,
+	SEMAPHORE_LENGTH int,
+) *jobDelegator {
 	return &jobDelegator{
 		db:            db,
 		interval:      interval,
 		resumeBuilder: resumeBuilder,
+		objectstorage: objectStorage,
 		sem:           make(chan struct{}, SEMAPHORE_LENGTH),
 	}
 }
@@ -40,7 +53,11 @@ func (j *jobDelegator) Start(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 			if err := j.DelegateJobs(ctx); err != nil {
-				slog.ErrorContext(ctx, "error when delegating jobs", slog.String("error", err.Error()))
+				slog.ErrorContext(
+					ctx,
+					"error when delegating jobs",
+					slog.String("error", err.Error()),
+				)
 			}
 		}
 	}
@@ -57,50 +74,48 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 	defer tx.Rollback()
 
 	rows, err := tx.QueryContext(ctx, `
-		WITH selected_jobs AS (
-			SELECT r.id, j.formatted_description, r.user_id, r.retries, r.status
+			SELECT
+				r.id, r.job_posting_id, j.formatted_description, 
+				j.company_name, r.subscriber_id, r.retries, r.status
 			FROM resume_generation_queue AS r
 			JOIN job_postings j ON j.id = r.job_posting_id
 			WHERE 
-				(r.status = 'enqueued' AND j.formatted_description IS NOT NULL)
-				OR
-				r.status = 'completed_resume'
+				(r.status IN ('create_tailored_resume'))
+				AND j.formatted_description IS NOT NULL
 			ORDER BY r.created_at
 			LIMIT 3
 			FOR UPDATE OF r SKIP LOCKED
-		)
-
-		UPDATE resume_generation_queue as r
-		SET status = CASE
-			WHEN r.status = 'enqueued' THEN 'processing_resume'
-			WHEN r.status = 'completed_resume' THEN 'delivering'
-		END
-		FROM selected_jobs
-		WHERE r.id = selected_jobs.id
-		RETURNING  
- 			r.id, 
-			r.job_posting_id,
-			selected_jobs.formatted_description, 
-			r.user_id, 
-			r.retries, 
-			r.status;
 	`)
 
 	if err != nil {
 		return fmt.Errorf("error when getting jobs from resume_queue_jobs table. %w", err)
 	}
 
-	var queueJobs []*resumehandler.QueueJob
+	var queueJobs []*jobposting.QueueJob
 
 	for rows.Next() {
 
-		q := &resumehandler.QueueJob{}
+		q := &jobposting.QueueJob{}
 
-		err := rows.Scan(&q.ID, &q.JobPostingID, &q.JobPostingDescription, &q.UserID,
-			&q.Retries, &q.Status)
+		err := rows.Scan(
+			&q.ID,
+			&q.JobPostingID,
+			&q.JobPostingDescription,
+			&q.CompanyName,
+			&q.SubscriberID,
+			&q.Retries,
+			&q.Status,
+		)
 
 		if err != nil {
-			slog.Log(ctx, slog.LevelError, fmt.Sprintf("error when scanning job from resume_queue_jobs table. %v", err.Error()))
+			slog.Log(
+				ctx,
+				slog.LevelError,
+				fmt.Sprintf(
+					"error when scanning job from resume_queue_jobs table. %v",
+					err.Error(),
+				),
+			)
 			continue
 		}
 
@@ -126,7 +141,7 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 		j.sem <- struct{}{}
 		j.wg.Add(1)
 
-		go func(q *resumehandler.QueueJob) {
+		go func(q *jobposting.QueueJob) {
 
 			// Queue up task through our semaphore
 			defer j.wg.Done()
@@ -141,31 +156,140 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 
 	j.wg.Wait()
 
-	slog.DebugContext(ctx, fmt.Sprintf("successfully enqueued %v jobs: %+v", len(queueJobs), queueJobs))
+	slog.InfoContext(ctx, fmt.Sprintf("successfully enqueued %v jobs", len(queueJobs)))
 	return nil
 }
 
-func (j *jobDelegator) HandleJob(ctx context.Context, q *resumehandler.QueueJob) {
+func (j *jobDelegator) HandleJob(ctx context.Context, q *jobposting.QueueJob) error {
 
-	slog.Log(ctx, slog.LevelInfo, "handling job", slog.String("id: ", q.ID), slog.String("job posting id", q.JobPostingID), slog.String("status", q.Status), slog.String("retries", string(q.Retries)))
-	switch q.Status {
-	case "enqueued":
+	slog.InfoContext(
+		ctx,
+		"resume generation job claimed",
+		slog.String("queue job id", q.ID),
+		slog.String("job posting id", q.JobPostingID),
+		slog.String("status", q.Status),
+		slog.String("retries", string(q.Retries)),
+	)
 
-	case "":
-		return
+	err := j.generateTailoredResume(ctx, q)
+
+	if err != nil {
+		return err
 	}
+
+	if err = j.checkpoint(ctx, q); err != nil {
+		return err
+	}
+
+	return nil
 }
 
-func (j *jobDelegator) OnJobError(ctx context.Context, q *resumehandler.QueueJob, jobError error) {
+func (j *jobDelegator) generateTailoredResume(ctx context.Context, q *jobposting.QueueJob) error {
+	resumeBytes, latex, err := j.resumeBuilder.CreateResume(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	fileName := fmt.Sprintf(
+		"%s_%s_%s",
+		q.SubscriberID,
+		q.ID,
+		q.JobPostingID,
+	)
+
+	objectKey := fmt.Sprintf(
+		"%s_%s_%s",
+		q.SubscriberID,
+		q.ID,
+		q.JobPostingID,
+	)
+
+	_, err = j.db.ExecContext(
+		ctx,
+		`INSERT INTO tailored_resumes (
+			job_posting_id, subscriber_id, object_key_base, filename, status
+		)
+		VALUES ($1, $2, $3, $4, 'pending')
+		`,
+		q.JobPostingID,
+		q.SubscriberID,
+		objectKey,
+		fileName,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	_, err = j.objectstorage.Put(ctx, resumeBytes, objectKey+".pdf", "application/pdf")
+	if err != nil {
+		return fmt.Errorf("error when putting tailored resume bytes in r2: %w", err)
+	}
+
+	_, err = j.objectstorage.Put(ctx, []byte(latex), objectKey+".tex", "text/x-tex")
+
+	if err != nil {
+		return fmt.Errorf("error when putting latex resume in r2: %w", err)
+	}
+
+	_, err = j.db.ExecContext(
+		ctx,
+		`UPDATE tailored_resumes SET status = 'archived'
+		 WHERE tailored_resumes.subscriber_id = $1 
+		 AND tailored_resumes.job_posting_id = $2
+		`,
+		q.SubscriberID,
+		q.JobPostingID,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (j *jobDelegator) checkpoint(ctx context.Context, q *jobposting.QueueJob) error {
+
+	q.Status = "deliver"
+
+	_, err := j.db.ExecContext(
+		ctx,
+		"UPDATE resume_generation_queue SET status = $1 WHERE id = $2",
+		q.Status,
+		q.ID,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	return nil
+
+}
+
+func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, jobError error) {
 	// if job errored out >3 times, insert into dead letter queue and alert me
 	// else, mark it as not_processed
 	// if anything fails, just log the queue object and the error itself
 	if q.Retries >= 3 {
-		slog.Log(ctx, slog.LevelInfo, fmt.Sprintf("queue job retried 3+ times (%v). inserting into dead letter queue: %+v", q.Retries, q))
+		slog.Log(
+			ctx,
+			slog.LevelInfo,
+			fmt.Sprintf(
+				"queue job retried 3+ times (%v). inserting into dead letter queue: %+v",
+				q.Retries,
+				q,
+			),
+		)
 
 		tx, err := j.db.BeginTx(ctx, nil)
 		if err != nil {
-			slog.ErrorContext(ctx, "error when starting transaction", slog.String("error", err.Error()))
+			slog.ErrorContext(
+				ctx,
+				"error when starting transaction",
+				slog.String("error", err.Error()),
+			)
 			return
 		}
 
@@ -188,16 +312,32 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *resumehandler.QueueJob
 		}
 
 		if err = tx.Commit(); err != nil {
-			slog.ErrorContext(ctx, fmt.Sprintf("error when committing transaction %v", err.Error()), slog.String("queue job", fmt.Sprintf("%+v", q)))
+			slog.ErrorContext(
+				ctx,
+				fmt.Sprintf("error when committing transaction %v", err.Error()),
+				slog.String("queue job", fmt.Sprintf("%+v", q)),
+			)
 			return
 		}
 
 		if err != nil {
-			slog.Log(ctx, slog.LevelError, fmt.Sprintf("error when inserting queue job into dlq: %+v - error: %v", q, err.Error()))
+			slog.Log(
+				ctx,
+				slog.LevelError,
+				fmt.Sprintf(
+					"error when inserting queue job into dlq: %+v - error: %v",
+					q,
+					err.Error(),
+				),
+			)
 			return
 		}
 	} else {
-		slog.Log(ctx, slog.LevelInfo, fmt.Sprintf("queue job retried %v times. retrying job... - q: %+v", q.Retries, q))
+		slog.Log(
+			ctx,
+			slog.LevelInfo,
+			fmt.Sprintf("queue job retried %v times. retrying job... - q: %+v", q.Retries, q),
+		)
 		go func() {
 			// increment queue job retry counter and recursively call j.DelegateJobs(ctx, q[with retries += 1])
 			_, err := j.db.ExecContext(ctx, `
@@ -206,7 +346,11 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *resumehandler.QueueJob
 				WHERE id = $1
 			`, q.ID)
 			if err != nil {
-				slog.ErrorContext(ctx, "error when re-queueing errored job", slog.String("err", err.Error()))
+				slog.ErrorContext(
+					ctx,
+					"error when re-queueing errored job",
+					slog.String("err", err.Error()),
+				)
 			}
 		}()
 	}

@@ -47,15 +47,19 @@ func main() {
 		return
 	}
 
-	resHandler := resumehandler.NewResumeHandler(db, r2, llmHandler)
+	if err != nil {
+		slog.Error("error when creating resume compiler", slog.String("error", err.Error()))
+		return
+	}
+
+	resumeHandler := resumehandler.NewResumeHandler(db, r2, llmHandler, nil)
 
 	bot, err := tgbotapi.NewBotAPI(config.Cfg.TelegramApiKey)
 	if err != nil {
 		slog.Error("error when starting up telegram bot", slog.String("error", err.Error()))
 		return
 	}
-	bot.Debug = true
-	telegramHandler := telegram.NewTelegramHandler(db, r2, bot, resHandler)
+	telegramHandler := telegram.NewTelegramHandler(db, r2, bot, resumeHandler)
 
 	path := "/" + rand.Text()
 
@@ -64,7 +68,7 @@ func main() {
 		slog.Error("error when initializing telegram bot webhook", slog.String("error", err.Error()))
 		return
 	}
-
+	
 	_, err = bot.Request(wh)
 	if err != nil {
 		slog.Error("error when attributing webhook to bot", slog.String("error", err.Error()))
@@ -80,6 +84,8 @@ func main() {
 	slog.Info("webhook information successfully obtained", slog.String("webhook url", info.URL))
 
 	updates := bot.ListenForWebhook(path)
+	telegramHandler.RegisterEndpoints(http.DefaultServeMux)
+
 	go func() {
 		slog.Info("listening on port :8443")
 		err = http.ListenAndServe("0.0.0.0:8443", nil)

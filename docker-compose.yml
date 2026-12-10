@@ -70,10 +70,12 @@ services:
   job-delegator:
     build:
       context: .
-      dockerfile: docker/go/Dockerfile
+      dockerfile: docker/job-delegator/Dockerfile
       args:
         SERVICE: job-delegator
     environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_API_URL: ${DEEPSEEK_API_URL}
       DELEGATOR_INTERVAL_SECONDS: ${DELEGATOR_INTERVAL_SECONDS}
       <<: [*x-db-env, *x-r2-env]
     depends_on:
