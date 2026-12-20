@@ -147,8 +147,10 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			defer j.wg.Done()
 			defer func() { <-j.sem }()
 
-			// HandleJob() owns task management (error handling, status update, etc.)
-			j.HandleJob(ctx, q)
+			if err := j.HandleJob(ctx, q); err != nil {
+				slog.ErrorContext(ctx, "error when handling job", slog.String("error", err.Error()))
+				j.OnJobError(ctx, q, err)
+			}
 
 		}(q)
 
@@ -156,7 +158,7 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 
 	j.wg.Wait()
 
-	slog.InfoContext(ctx, fmt.Sprintf("successfully enqueued %v jobs", len(queueJobs)))
+	slog.DebugContext(ctx, fmt.Sprintf("successfully enqueued %v jobs", len(queueJobs)))
 	return nil
 }
 
@@ -168,7 +170,7 @@ func (j *jobDelegator) HandleJob(ctx context.Context, q *jobposting.QueueJob) er
 		slog.String("queue job id", q.ID),
 		slog.String("job posting id", q.JobPostingID),
 		slog.String("status", q.Status),
-		slog.String("retries", string(q.Retries)),
+		slog.Int("retries", q.Retries),
 	)
 
 	err := j.generateTailoredResume(ctx, q)
@@ -206,10 +208,14 @@ func (j *jobDelegator) generateTailoredResume(ctx context.Context, q *jobposting
 
 	_, err = j.db.ExecContext(
 		ctx,
-		`INSERT INTO tailored_resumes (
+		`
+		INSERT INTO tailored_resumes (
 			job_posting_id, subscriber_id, object_key_base, filename, status
 		)
 		VALUES ($1, $2, $3, $4, 'pending')
+      	ON CONFLICT (job_posting_id, subscriber_id) DO UPDATE
+      	SET object_key_base = tailored_resumes.object_key_base
+      	RETURNING object_key_base, status
 		`,
 		q.JobPostingID,
 		q.SubscriberID,
@@ -219,6 +225,10 @@ func (j *jobDelegator) generateTailoredResume(ctx context.Context, q *jobposting
 
 	if err != nil {
 		return err
+	}
+
+	if q.Status == "archived" {
+		return nil
 	}
 
 	_, err = j.objectstorage.Put(ctx, resumeBytes, objectKey+".pdf", "application/pdf")
@@ -277,9 +287,8 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			ctx,
 			slog.LevelInfo,
 			fmt.Sprintf(
-				"queue job retried 3+ times (%v). inserting into dead letter queue: %+v",
-				q.Retries,
-				q,
+				"queue job retried 3+ times (%v). inserting into dead letter queue: %s",
+				q.ID,
 			),
 		)
 
@@ -311,7 +320,20 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			return
 		}
 
-		if err = tx.Commit(); err != nil {
+		_, err = tx.ExecContext(ctx, `
+			UPDATE resume_generation_queue SET status = 'failed'
+			WHERE id = $1
+		`, q.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "error when setting resume queue job status to 'failed'.",
+				slog.String("queue job: ", fmt.Sprintf("%+v", q)),
+				slog.String("error", err.Error()),
+			)
+			return
+		}
+
+		err = tx.Commit()
+		if err != nil {
 			slog.ErrorContext(
 				ctx,
 				fmt.Sprintf("error when committing transaction %v", err.Error()),
@@ -320,38 +342,25 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			return
 		}
 
-		if err != nil {
-			slog.Log(
-				ctx,
-				slog.LevelError,
-				fmt.Sprintf(
-					"error when inserting queue job into dlq: %+v - error: %v",
-					q,
-					err.Error(),
-				),
-			)
-			return
-		}
 	} else {
-		slog.Log(
+		slog.InfoContext(
 			ctx,
-			slog.LevelInfo,
-			fmt.Sprintf("queue job retried %v times. retrying job... - q: %+v", q.Retries, q),
-		)
-		go func() {
-			// increment queue job retry counter and recursively call j.DelegateJobs(ctx, q[with retries += 1])
-			_, err := j.db.ExecContext(ctx, `
+			fmt.Sprintf("queue job retried %v times. retrying job...", q.Retries),
+			slog.String("job id", q.ID),
+			)
+
+		// increment queue job retry counter
+		_, err := j.db.ExecContext(ctx, `
 				UPDATE resume_generation_queue
-				SET retries = retries + 1, status = 'enqueued'
+				SET retries = retries + 1
 				WHERE id = $1
 			`, q.ID)
-			if err != nil {
-				slog.ErrorContext(
-					ctx,
-					"error when re-queueing errored job",
-					slog.String("err", err.Error()),
-				)
-			}
-		}()
+		if err != nil {
+			slog.ErrorContext(
+				ctx,
+				"error when re-queueing errored job",
+				slog.String("err", err.Error()),
+			)
+		}
 	}
 }
