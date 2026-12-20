@@ -1,6 +1,5 @@
 CREATE TABLE IF NOT EXISTS resumes (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    subscriber_id UUID NOT NULL,
+    subscriber_id UUID PRIMARY KEY,
     object_key VARCHAR(100) NOT NULL,
     filename VARCHAR(100) NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW(),
