@@ -18,6 +18,8 @@ import (
 	"github.com/yohanc3/resumemaxxer/internal/telegram"
 )
 
+var SIGNUP_WORKER_LENGTH = 15
+
 func main() {
 
 	err := config.LoadConfig()
@@ -59,7 +61,7 @@ func main() {
 		slog.Error("error when starting up telegram bot", slog.String("error", err.Error()))
 		return
 	}
-	telegramHandler := telegram.NewTelegramHandler(db, r2, bot, resumeHandler)
+	telegramHandler := telegram.NewTelegramHandler(db, r2, bot, resumeHandler, SIGNUP_WORKER_LENGTH)
 
 	path := "/" + rand.Text()
 
@@ -75,13 +77,13 @@ func main() {
 		return
 	}
 
-	info, err := bot.GetWebhookInfo()
+	_, err = bot.GetWebhookInfo()
 	if err != nil {
 		slog.Error("error when requesting webhook info", slog.String("error", err.Error()))
 		return
 	}
 
-	slog.Info("webhook information successfully obtained", slog.String("webhook url", info.URL))
+	slog.Info("webhook information successfully obtained", slog.String("webhook url", config.Cfg.TelegramWebhookURL))
 
 	updates := bot.ListenForWebhook(path)
 	telegramHandler.RegisterEndpoints(http.DefaultServeMux)
