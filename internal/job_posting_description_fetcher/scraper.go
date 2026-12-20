@@ -30,7 +30,7 @@ func NewScraper() (*Scraper, error) {
 
 	browser := rod.New().ControlURL(controlURL)
 	if err := browser.Connect(); err != nil {
-		return nil, fmt.Errorf("error when attempting to control browser: %w", err) 
+		return nil, fmt.Errorf("error when attempting to control browser: %w", err)
 	}
 
 	return &Scraper{browser: browser}, nil
@@ -52,20 +52,22 @@ func (s *Scraper) GetPageText(ctx context.Context, url string) (string, error) {
 
 	// Create a shallow copy of page to control page stablization timeout
 	stablePage := page.Context(ctx).Timeout(time.Second * 30)
+	defer stablePage.CancelTimeout()
 
 	err = stablePage.WaitLoad()
-	if err == nil {
-		err = stablePage.WaitIdle(time.Second * 15)
-	}
-	if err == nil {
-		err = stablePage.WaitDOMStable(time.Second*3, 0.05)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("stable page timed out on wait load: %w", err)
+		}
+		return "", fmt.Errorf("error when waiting on page load: %w", err)
 	}
 
-	stablePage.CancelTimeout()
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "", fmt.Errorf("stable page timed out: %w", err)
-	} else if err != nil {
-		return "", fmt.Errorf("stable page failed: %w", err)
+	err = stablePage.WaitDOMStable(time.Millisecond*500, 0.05)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("stable page timed out on wait dom stable: %w", err)
+		}
+		return "", fmt.Errorf("error when waiting for dom to stabilize: %w", err)
 	}
 
 	// Create a shallow copy of stable page to control page scraping timeout
