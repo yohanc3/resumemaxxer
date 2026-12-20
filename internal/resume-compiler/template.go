@@ -121,9 +121,9 @@ var resume_template = `
 \begin{center}
     \textbf{\Huge \scshape FULL_NAME} \\ \vspace{1pt}
     \small \href{mailto:EMAIL}{\underline{EMAIL}} $|$
-    {\textbf{\href{GITHUB}{\underline{GITHUB}}}}
+    \nolinkurl{GITHUB}
     $|$
-    \href{LINKEDIN}{\underline{LINKEDIN}}
+    \nolinkurl{LINKEDIN}
     $|$
     \underline{PHONE_NUMBER}
     % --- Add if needed --- $|$ \small US Citizen

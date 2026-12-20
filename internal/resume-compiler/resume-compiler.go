@@ -54,7 +54,7 @@ func (r *ResumeCompiler) CompileResume(
 		"-output-directory="+r.TempDir,
 		"-jobname="+filename,
 		"-halt-on-error",
-		"-interaction-mode=nonstopmode",
+		"-interaction=nonstopmode",
 		`\input{/dev/stdin}`,
 	)
 
@@ -71,6 +71,13 @@ func (r *ResumeCompiler) CompileResume(
 	}
 
 	return fileBytes, latex, nil
+}
+
+func profileURLText(link string) string {
+	link = strings.TrimSpace(link)
+	link = strings.TrimPrefix(link, "https://")
+	link = strings.TrimPrefix(link, "http://")
+	return strings.TrimPrefix(link, "www.")
 }
 
 func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElements) (string, error) {
@@ -138,8 +145,8 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	// Skills section
 	for skillSectionTitle, skills := range resumeElements.Skills {
 		skillsText += fmt.Sprintf("\\textbf{%s}{: %s}\\\\",
-			skillSectionTitle,
-			strings.Join(skills, ", "),
+			strings.ReplaceAll(skillSectionTitle, "&", `\&`),
+			strings.ReplaceAll(strings.Join(skills, ", "), "&", `\&`),
 		)
 	}
 
@@ -166,14 +173,14 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	resumeTemplateLatex = strings.Replace(
 		resumeTemplateLatex,
 		"LINKEDIN",
-		resumeElements.Header.LinkedinLink,
-		2,
+		profileURLText(resumeElements.Header.LinkedinLink),
+		1,
 	)
 	resumeTemplateLatex = strings.Replace(
 		resumeTemplateLatex,
 		"GITHUB",
-		resumeElements.Header.GithubLink,
-		2,
+		profileURLText(resumeElements.Header.GithubLink),
+		1,
 	)
 
 	involvement := `
@@ -235,6 +242,8 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	return resumeTemplateLatex, nil
 }
 
+var bulletTextEscaper = strings.NewReplacer(`\%`, `\%`, "%", `\%`, "~", `$\sim$`)
+
 func bulletpointsToText(bulletpoints []llm.Bulletpoint) string {
 
 	bulletpointsText := ""
@@ -245,13 +254,13 @@ func bulletpointsToText(bulletpoints []llm.Bulletpoint) string {
 		// Projects sectionbulletpointText := ""
 
 		for idx, segment := range bulletpoint.Segments {
-			segmentText := segment.Text
+			segmentText := bulletTextEscaper.Replace(segment.Text)
 
-			if segment.Percentage {
+			if segment.Percentage && !strings.HasSuffix(strings.TrimSpace(segmentText), "%") {
 				segmentText += `\%`
 			}
 
-			if segment.Tilde {
+			if segment.Tilde && !strings.Contains(segmentText, `$\sim$`) {
 				segmentText = `$\sim$` + segmentText
 			}
 

@@ -23,5 +23,15 @@ RUN curl -fL \
     && updmap-sys --enable Map=fontawesome5.map \
     && rm /tmp/fontawesome5.tar.xz
 
+RUN for pkg in preprint titlesec enumitem; do \
+    curl -fsSL \
+      "https://mirrors.ctan.org/systems/texlive/tlnet/archive/${pkg}.tar.xz" \
+      -o /tmp/package.tar.xz \
+    && tar -xJf /tmp/package.tar.xz -C /usr/local/share/texmf \
+      || exit 1; \
+      done \
+    && mktexlsr \
+    && rm /tmp/package.tar.xz
+
 COPY --from=builder --chmod=755 /bin/app /app
 ENTRYPOINT ["/app"]
