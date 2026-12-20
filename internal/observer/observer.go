@@ -53,8 +53,7 @@ func (o *Observer) Watch(ctx context.Context) error {
 }
 
 // Fetches new listings, and process them by pushing new listings into job queue
-// and listings table. Not the best naming convention, but didn't really have
-// anything better in mind :p
+// and listings table. Not the best naming convention, naming things is hard. 
 func (o *Observer) fetchAndUpdateListings(ctx context.Context) error {
 
 	listings, err := o.fetchListings(ctx)
@@ -66,20 +65,7 @@ func (o *Observer) fetchAndUpdateListings(ctx context.Context) error {
 		return nil
 	}
 
-	fiveMinuesAgo := time.Now().Add(-48 * time.Hour)
-
-	var filtered []*jobposting.Listing
-	for _, l := range listings {
-
-		listingCreatedAt := time.Unix(l.DatePosted, 0)
-
-		if listingCreatedAt.After(fiveMinuesAgo) {
-			filtered = append(filtered, l)
-		}
-
-	}
-
-	if err = o.processListings(ctx, filtered); err != nil {
+	if err = o.processListings(ctx, listings); err != nil {
 		return err
 	}
 
@@ -132,7 +118,7 @@ func (o *Observer) fetchListings(ctx context.Context) ([]*jobposting.Listing, er
 	var cutoffDatePosted int64
 	
 	if o.lastSeenJobPosting == nil {
-		cutoffDatePosted = time.Now().Add(-time.Hour * 48).Unix()
+		cutoffDatePosted = time.Now().Add(-time.Hour * 35).Unix()
 	} else { cutoffDatePosted = o.lastSeenJobPosting.DatePosted }
 	
 	// filter out listings by date posted to keep only ones posted after the cutoff
@@ -229,24 +215,18 @@ func (o *Observer) processListings(ctx context.Context, listings []*jobposting.L
 			
 			WHERE job_postings.active IS NOT FALSE 
 			OR job_postings.date_updated IS DISTINCT FROM EXCLUDED.date_updated
-			RETURNING id, url, company_name 
-		),
-		
-		active_subscribers AS (
-			SELECT subscriber_id FROM parsed_resumes 
-			WHERE parsed_resume IS NOT NULL
+			RETURNING id, category, url, company_name 
 		),
 
 		inserted_jobs AS (
 			INSERT INTO resume_generation_queue (
 				job_posting_id, job_posting_url, company_name, subscriber_id 
 			)
-			SELECT id, url, company_name, active_subscribers.subscriber_id
-			FROM upserted_resources
-			CROSS JOIN active_subscribers
+			SELECT j.id, j.url, j.company_name, s.id
+			FROM upserted_resources AS j
+			JOIN subscribers AS s ON j.category = ANY(s.preferences) 
 			ON CONFLICT (subscriber_id, job_posting_id)
 			DO NOTHING
-			RETURNING job_posting_id
 		)
 
 		INSERT INTO job_description_fetch_queue (job_posting_id, status)
