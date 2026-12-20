@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 
 	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
 	"github.com/yohanc3/resumemaxxer/internal/llm"
@@ -28,6 +29,19 @@ func NewResumeHandler(
 }
 
 func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.QueueJob) ([]byte, string, error) {
+	var savedResume []byte
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT generated_resume FROM resume_generation_queue WHERE id = $1
+	`, queuejob.ID).Scan(&savedResume); err != nil {
+		return nil, "", fmt.Errorf("load generated resume: %w", err)
+	}
+	if savedResume != nil {
+		var resumeElements llm.ResumeElements
+		if err := json.Unmarshal(savedResume, &resumeElements); err != nil {
+			return nil, "", fmt.Errorf("decode generated resume: %w", err)
+		}
+		return r.resumeCompiler.CompileResume(ctx, &resumeElements, queuejob)
+	}
 
 	row := r.db.QueryRowContext(ctx, `
 		SELECT parsed_resume
@@ -54,17 +68,26 @@ func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.Q
 		ctx,
 		parsedResume,
 		queuejob.JobPostingDescription,
-		)
-	if err != nil {
-		return nil, "", err 
-	}
-
-	compiledResumeBytes, latex, err := r.resumeCompiler.CompileResume(ctx, newResumeElements, queuejob)
+	)
 	if err != nil {
 		return nil, "", err
 	}
 
-	return compiledResumeBytes, latex, nil
+	generatedResume, err := json.Marshal(newResumeElements)
+	if err != nil {
+		return nil, "", fmt.Errorf("encode generated resume: %w", err)
+	}
+	var savedJobID string
+	if err := r.db.QueryRowContext(ctx, `
+		UPDATE resume_generation_queue
+		SET generated_resume = $2::jsonb
+		WHERE id = $1
+		RETURNING id
+	`, queuejob.ID, string(generatedResume)).Scan(&savedJobID); err != nil {
+		return nil, "", fmt.Errorf("save generated resume: %w", err)
+	}
+
+	return r.resumeCompiler.CompileResume(ctx, newResumeElements, queuejob)
 }
 
 func (r *ResumeHandler) ParseResume(

@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS resume_generation_queue(
     subscriber_id UUID NOT NULL,
     company_name TEXT NOT NULL,
     job_posting_url TEXT NOT NULL,
+    generated_resume JSONB,
     status TEXT NOT NULL DEFAULT 'create_tailored_resume' CHECK (
         status IN (
             'create_tailored_resume',
