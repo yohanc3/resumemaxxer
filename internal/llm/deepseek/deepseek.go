@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/openai/openai-go/v3" // imported as openai
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v3/shared"
 	llm "github.com/yohanc3/resumemaxxer/internal/llm"
 )
 
@@ -44,6 +46,16 @@ func NewDeepseekClient(baseURL string, apiKey string) (*DeepseekClient, error) {
 	}, nil
 }
 
+func resumeJSON(output string) []byte {
+	output = strings.TrimSpace(output)
+	if strings.HasPrefix(output, "```") && strings.HasSuffix(output, "```") {
+		output = strings.TrimPrefix(output, "```")
+		output = strings.TrimPrefix(output, "json")
+		output = strings.TrimSuffix(output, "```")
+	}
+	return []byte(output)
+}
+
 func (d *DeepseekClient) CreateResumeElements(
 	ctx context.Context,
 	originalResumeElements *llm.ResumeElements,
@@ -58,10 +70,13 @@ func (d *DeepseekClient) CreateResumeElements(
 	resp, err := d.client.Responses.New(ctx, responses.ResponseNewParams{
 		Input: responses.ResponseNewParamsInputUnion{
 			OfString: openai.String(
-				llm.RESUME_GENERATION_PROMPT + "\n\nResume elements:\n" + string(resumeText),
+				llm.RESUME_GENERATION_PROMPT + "\n\nResume elements:\n" + string(
+					resumeText,
+				) + "\n\nJob Description: " + jobDescription,
 			),
 		},
-		Model: "deepseek-flash",
+		Model:     "deepseek-flash",
+		Reasoning: shared.ReasoningParam{Effort: shared.ReasoningEffortNone},
 		Text: responses.ResponseTextConfigParam{
 			Format: responses.ResponseFormatTextConfigUnionParam{
 				OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
@@ -86,7 +101,7 @@ func (d *DeepseekClient) CreateResumeElements(
 
 	var tailoredResumeElements llm.TailoredResumeElements
 
-	if err := json.Unmarshal([]byte(resp.OutputText()), &tailoredResumeElements); err != nil {
+	if err := json.Unmarshal(resumeJSON(resp.OutputText()), &tailoredResumeElements); err != nil {
 		return nil, fmt.Errorf(
 			"error when unmarshaling AI parsed resume elements response: %w",
 			err,
@@ -114,7 +129,8 @@ func (d *DeepseekClient) GetResumeElements(
 		Input: responses.ResponseNewParamsInputUnion{
 			OfString: openai.String(prompt + "\n\nResume text:\n" + resume),
 		},
-		Model: "deepseek-flash",
+		Model:     "deepseek-flash",
+		Reasoning: shared.ReasoningParam{Effort: shared.ReasoningEffortNone},
 		Text: responses.ResponseTextConfigParam{
 			Format: responses.ResponseFormatTextConfigUnionParam{
 				OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
@@ -142,7 +158,7 @@ func (d *DeepseekClient) GetResumeElements(
 
 	var resumeElements llm.ResumeElements
 
-	if err := json.Unmarshal([]byte(resp.OutputText()), &resumeElements); err != nil {
+	if err := json.Unmarshal(resumeJSON(resp.OutputText()), &resumeElements); err != nil {
 		return nil, fmt.Errorf(
 			"error when unmarshaling AI parsed resume elements response: %w",
 			err,
