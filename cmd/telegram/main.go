@@ -12,6 +12,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/yohanc3/resumemaxxer/internal/config"
 	"github.com/yohanc3/resumemaxxer/internal/llm/deepseek"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 	"github.com/yohanc3/resumemaxxer/internal/storage/db"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
@@ -36,6 +37,16 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	metrics.StartMetricsServer(":9091",
+		metrics.ResumesDeliveredTotal,
+		metrics.SignupQueueDepth,
+		metrics.OldestSignupJobAge,
+		metrics.SignupActiveWorkers,
+		metrics.AlertActiveWorkers,
+		metrics.TelegramLLMTokensTotal,
+		metrics.TelegramLLMCostUSDTotal,
+	)
 
 	r2, err := objectstorage.NewR2(context.Background(), config.Cfg.R2BucketName, config.Cfg.R2AccessKeyID, config.Cfg.R2SecretAccessKey, config.Cfg.R2AccountID)
 	if err != nil {

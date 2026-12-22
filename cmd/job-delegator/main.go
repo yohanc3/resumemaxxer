@@ -11,6 +11,7 @@ import (
 	"github.com/yohanc3/resumemaxxer/internal/config"
 	jobdelegator "github.com/yohanc3/resumemaxxer/internal/job-delegator"
 	"github.com/yohanc3/resumemaxxer/internal/llm/deepseek"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 	resumecompiler "github.com/yohanc3/resumemaxxer/internal/resume-compiler"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 	"github.com/yohanc3/resumemaxxer/internal/storage/db"
@@ -36,6 +37,18 @@ func main() {
 		return
 	}
 	defer db.Close()
+
+	metrics.StartMetricsServer(":9091",
+		metrics.ResumesGeneratedTotal,
+		metrics.ResumeGenerationDuration,
+		metrics.ResumeQueueDepth,
+		metrics.OldestResumeJobAge,
+		metrics.ResumeActiveWorkers,
+		metrics.JobRetriesTotal,
+		metrics.DeadLetterJobsTotal,
+		metrics.DelegatorLLMTokensTotal,
+		metrics.DelegatorLLMCostUSDTotal,
+	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

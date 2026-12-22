@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yohanc3/resumemaxxer/internal/config"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 	"github.com/yohanc3/resumemaxxer/internal/observer"
 	"github.com/yohanc3/resumemaxxer/internal/storage/db"
 )
@@ -38,6 +39,10 @@ func main() {
 	// Initializing observer
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	metrics.StartMetricsServer(":9091",
+		metrics.JobsDiscoveredTotal,
+	)
 	
 	if err := obs.Watch(ctx); err != nil {
 		slog.Error("error when watching with observer", slog.String("error", err.Error()))

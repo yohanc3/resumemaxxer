@@ -1,0 +1,24 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['prometheus:9090']
+
+  - job_name: telegram-bot
+    static_configs:
+      - targets: ['telegram_bot:9091']
+
+  - job_name: job-description-fetcher
+    static_configs:
+      - targets: ['job-description-fetcher:9091']
+
+  - job_name: observer
+    static_configs:
+      - targets: ['observer:9091']
+
+  - job_name: job-delegator
+    static_configs:
+      - targets: ['job-delegator:9091']

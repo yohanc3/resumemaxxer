@@ -20,6 +20,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/lib/pq"
 	"github.com/yohanc3/resumemaxxer/internal/config"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
 )
@@ -175,10 +176,35 @@ func (t *TelegramHandler) startWorkers(ctx context.Context, workersLength int) e
 				}
 			}
 
+			t.updateSignupQueueMetrics(ctx)
+
 		case id := <-completedSignupQueueJobChannel:
 			delete(t.currentSignupQueueJobs, id)
 		}
 	}
+}
+
+func (t *TelegramHandler) updateSignupQueueMetrics(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	// Only count runnable signups that the poller hasn't assigned to a worker.
+	// MIN finds the oldest enqueue time. EXTRACT returns its age in seconds,
+	// and COALESCE returns zero when there are no waiting jobs.
+	activeIDs := slices.Collect(maps.Keys(t.currentSignupQueueJobs))
+	var depth, age float64
+	err := t.db.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM NOW() - MIN(queued_at)), 0)
+		FROM subscription_queue
+		WHERE status IN ('archive', 'parse_resume_text', 'send_preferences_request', 'notify_user')
+		  AND NOT (id = ANY(COALESCE($1::uuid[], '{}'::uuid[])))
+	`, pq.Array(activeIDs)).Scan(&depth, &age)
+	if err != nil {
+		slog.ErrorContext(ctx, "could not measure signup queue", "error", err)
+		return
+	}
+	metrics.SignupQueueDepth.Set(depth)
+	metrics.OldestSignupJobAge.Set(age)
 }
 
 func (t *TelegramHandler) startWorker(
@@ -193,7 +219,9 @@ func (t *TelegramHandler) startWorker(
 			return ctx.Err()
 		}
 
+		metrics.SignupActiveWorkers.Inc()
 		err := t.handleSignup(ctx, signupQueueJob)
+		metrics.SignupActiveWorkers.Dec()
 		if err != nil {
 			slog.ErrorContext(
 				ctx,
@@ -640,7 +668,7 @@ func (t *TelegramHandler) handleUserPreferencesCallback(
 
 		_, err = t.db.ExecContext(ctx, `
 		  UPDATE subscription_queue
-		  SET status = 'notify_user'
+		  SET status = 'notify_user', queued_at = NOW()
 		  WHERE subscriber_id = $1
 			AND status = 'awaiting_preferences'
   	    `, subscriberID)
@@ -831,6 +859,9 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 	for _, alert := range alerts {
 		go func() {
+			metrics.AlertActiveWorkers.Inc()
+			defer metrics.AlertActiveWorkers.Dec()
+
 			err := t.handleAlert(ctx, alert)
 			if err != nil {
 
@@ -881,6 +912,8 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 	if err != nil {
 		return err
 	}
+
+	metrics.ResumesDeliveredTotal.Inc()
 
 	err = t.markAlertDone(ctx, alert)
 	if err != nil {

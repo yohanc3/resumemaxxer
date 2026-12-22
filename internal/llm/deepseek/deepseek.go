@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/openai/openai-go/v3" // imported as openai
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
+	"github.com/prometheus/client_golang/prometheus"
 	llm "github.com/yohanc3/resumemaxxer/internal/llm"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 )
 
 type DeepseekClient struct {
@@ -44,6 +47,38 @@ func NewDeepseekClient(baseURL string, apiKey string) (*DeepseekClient, error) {
 		llmResumeElementsFormatSchema:         resumeElementsJSONSchema,
 		llmTailoredResumeElementsFormatSchema: tailoredResumeElementsFormatSchema,
 	}, nil
+}
+
+// Record usage before decoding the model's text. Invalid JSON still costs tokens.
+func recordUsage(resp *responses.Response, tokens *prometheus.CounterVec, cost prometheus.Counter) {
+	cached := resp.Usage.InputTokensDetails.CachedTokens
+	input := resp.Usage.InputTokens - cached
+	output := resp.Usage.OutputTokens
+
+	// Prometheus counters reject negative increments. Ignore malformed usage.
+	if input < 0 || cached < 0 || output < 0 {
+		return
+	}
+
+	tokens.WithLabelValues("input").Add(float64(input))
+	tokens.WithLabelValues("cached").Add(float64(cached))
+	tokens.WithLabelValues("output").Add(float64(output))
+
+	created := time.Unix(int64(resp.CreatedAt), 0).UTC()
+	cost.Add(flashCostUSD(created, input, cached, output))
+}
+
+func flashCostUSD(created time.Time, input, cached, output int64) float64 {
+	// DeepSeek Flash off-peak USD per million tokens. Weekday peak rates
+	// double, except on Chinese public holidays (not modeled here).
+	// https://api-docs.deepseek.com/quick_start/pricing/
+	cost := (float64(input)*0.15 + float64(cached)*0.003 + float64(output)*0.60) / 1_000_000
+	weekday := created.Weekday() != time.Saturday && created.Weekday() != time.Sunday
+	hour := created.Hour()
+	if weekday && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10)) {
+		cost *= 2
+	}
+	return cost
 }
 
 func resumeJSON(output string) []byte {
@@ -98,6 +133,8 @@ func (d *DeepseekClient) CreateResumeElements(
 	if err != nil {
 		return nil, fmt.Errorf("error when calling AI to parse resume elements: %w", err)
 	}
+
+	recordUsage(resp, metrics.DelegatorLLMTokensTotal, metrics.DelegatorLLMCostUSDTotal)
 
 	var tailoredResumeElements llm.TailoredResumeElements
 
@@ -155,6 +192,8 @@ func (d *DeepseekClient) GetResumeElements(
 	if err != nil {
 		return nil, fmt.Errorf("error when calling AI to parse resume elements: %w", err)
 	}
+
+	recordUsage(resp, metrics.TelegramLLMTokensTotal, metrics.TelegramLLMCostUSDTotal)
 
 	var resumeElements llm.ResumeElements
 

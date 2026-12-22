@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 )
 
 type JobDescriptionFetcher struct {
@@ -73,7 +75,12 @@ func (j *JobDescriptionFetcher) processMissingJobDescriptions(ctx context.Contex
 			defer j.wg.Done()
 			defer func() { <-j.sem }()
 
+			metrics.ScraperActiveWorkers.Inc()
+			defer metrics.ScraperActiveWorkers.Dec()
+
+			start := time.Now()
 			jobDescription, err := j.fetchJobDescription(ctx, job)
+			metrics.ScraperDuration.Observe(time.Since(start).Seconds())
 			if err != nil {
 				slog.ErrorContext(ctx, "error when getting job description", slog.String("error", err.Error()))	
 			}
