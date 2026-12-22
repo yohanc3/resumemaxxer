@@ -16,6 +16,7 @@ import (
 
 	"github.com/lib/pq"
 	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 )
 
 type Observer struct {
@@ -235,11 +236,19 @@ func (o *Observer) processListings(ctx context.Context, listings []*jobposting.L
 		ON CONFLICT (job_posting_id) DO NOTHING;
 		`, strings.Join(valueStrings, ","))
 
-	// Apply statement, and exclude the result.
-	_, err := o.db.ExecContext(ctx, stmt, valueArgs...)
+	// RowsAffected counts only new description queue entries. Repeated postings
+	// hit ON CONFLICT DO NOTHING, regardless of how many subscribers match.
+	result, err := o.db.ExecContext(ctx, stmt, valueArgs...)
 	if err != nil {
 		// Error out for now. Should notify dev later.
 		return fmt.Errorf("error when inserting batch of jobs. %w", err)
+	}
+
+	discovered, err := result.RowsAffected()
+	if err != nil {
+		slog.ErrorContext(ctx, "could not count new postings", "error", err)
+	} else {
+		metrics.JobsDiscoveredTotal.Add(float64(discovered))
 	}
 
 	slog.InfoContext(ctx, "observer batch processed.", slog.String("listings fetched", strconv.Itoa(len(listings))))

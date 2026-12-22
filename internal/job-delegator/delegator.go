@@ -8,7 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lib/pq"
 	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
+	"github.com/yohanc3/resumemaxxer/internal/metrics"
 	resumecompiler "github.com/yohanc3/resumemaxxer/internal/resume-compiler"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
@@ -135,7 +137,9 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 		return err
 	}
 
+	activeIDs := make([]string, 0, len(queueJobs))
 	for _, q := range queueJobs {
+		activeIDs = append(activeIDs, q.ID)
 
 		// Trigger rcreation step
 		j.sem <- struct{}{}
@@ -147,6 +151,9 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			defer j.wg.Done()
 			defer func() { <-j.sem }()
 
+			metrics.ResumeActiveWorkers.Inc()
+			defer metrics.ResumeActiveWorkers.Dec()
+
 			if err := j.HandleJob(ctx, q); err != nil {
 				slog.ErrorContext(ctx, "error when handling job", slog.String("error", err.Error()))
 				j.OnJobError(ctx, q, err)
@@ -156,10 +163,35 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 
 	}
 
+	j.updateQueueMetrics(ctx, activeIDs)
 	j.wg.Wait()
 
 	slog.DebugContext(ctx, fmt.Sprintf("successfully enqueued %v jobs", len(queueJobs)))
 	return nil
+}
+
+func (j *jobDelegator) updateQueueMetrics(ctx context.Context, activeIDs []string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	// Match the poller's eligibility rules but exclude the batch just dispatched.
+	// MIN finds the oldest waiting row. Its age in seconds defaults to zero
+	// when the queue is empty.
+	var depth, age float64
+	err := j.db.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM NOW() - MIN(r.created_at)), 0)
+		FROM resume_generation_queue AS r
+		JOIN job_postings AS j ON j.id = r.job_posting_id
+		WHERE r.status = 'create_tailored_resume'
+		  AND j.formatted_description IS NOT NULL
+		  AND NOT (r.id = ANY($1::uuid[]))
+	`, pq.Array(activeIDs)).Scan(&depth, &age)
+	if err != nil {
+		slog.ErrorContext(ctx, "could not measure resume queue", "error", err)
+		return
+	}
+	metrics.ResumeQueueDepth.Set(depth)
+	metrics.OldestResumeJobAge.Set(age)
 }
 
 func (j *jobDelegator) HandleJob(ctx context.Context, q *jobposting.QueueJob) error {
@@ -173,11 +205,15 @@ func (j *jobDelegator) HandleJob(ctx context.Context, q *jobposting.QueueJob) er
 		slog.Int("retries", q.Retries),
 	)
 
+	start := time.Now()
 	err := j.generateTailoredResume(ctx, q)
+	metrics.ResumeGenerationDuration.Observe(time.Since(start).Seconds())
 
 	if err != nil {
+		metrics.ResumesGeneratedTotal.WithLabelValues("failure").Inc()
 		return err
 	}
+	metrics.ResumesGeneratedTotal.WithLabelValues("success").Inc()
 
 	if err = j.checkpoint(ctx, q); err != nil {
 		return err
@@ -288,7 +324,7 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			slog.LevelInfo,
 			fmt.Sprintf(
 				"queue job retried 3+ times (%v). inserting into dead letter queue: %s",
-				q.ID,
+				q.Retries, q.ID,
 			),
 		)
 
@@ -342,6 +378,7 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			return
 		}
 
+		metrics.DeadLetterJobsTotal.Inc()
 	} else {
 		slog.InfoContext(
 			ctx,
@@ -350,7 +387,7 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			)
 
 		// increment queue job retry counter
-		_, err := j.db.ExecContext(ctx, `
+		result, err := j.db.ExecContext(ctx, `
 				UPDATE resume_generation_queue
 				SET retries = retries + 1
 				WHERE id = $1
@@ -361,6 +398,10 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 				"error when re-queueing errored job",
 				slog.String("err", err.Error()),
 			)
+			return
+		}
+		if rows, err := result.RowsAffected(); err == nil && rows > 0 {
+			metrics.JobRetriesTotal.Inc()
 		}
 	}
 }
