@@ -183,3 +183,23 @@ func TestCompileResume(t *testing.T) {
 	t.Log("got: \n" + string(got))
 
 }
+
+func TestBulletSymbols(t *testing.T) {
+	for _, tc := range []struct {
+		segment llm.TextSegment
+		want    string
+	}{
+		{llm.TextSegment{Text: "34", Tilde: true, Percentage: true}, `${\sim}34$\%`},
+		{llm.TextSegment{Text: "5,000 users", Tilde: true}, `${\sim}5,000$ users`},
+		{llm.TextSegment{Text: "∼1.7M posts", Tilde: true}, `${\sim}1.7$M posts`},
+		{llm.TextSegment{Text: "Cut R&D by ~48% and ∼ 10%"}, `Cut R\&D by ${\sim}48$\% and ${\sim}10$\%`},
+		{llm.TextSegment{Text: `R\&D`}, `R\&D`},
+		{llm.TextSegment{IsAmpersand: true}, `\&`},
+	} {
+		got := bulletpointsToText([]llm.Bulletpoint{{Segments: []llm.TextSegment{tc.segment}}})
+		want := "\n\\resumeItem{" + tc.want + " }"
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

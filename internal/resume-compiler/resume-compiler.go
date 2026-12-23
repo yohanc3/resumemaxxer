@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
@@ -95,10 +96,10 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 				{%s}{%s}
 				{%s}{\textbf{Expected Graduation: %s}}
 			`,
-			education.School,
-			education.SchoolLocation,
-			education.DegreeType,
-			education.ExpectedGraduation,
+			latexText(education.School),
+			latexText(education.SchoolLocation),
+			latexText(education.DegreeType),
+			latexText(education.ExpectedGraduation),
 		)
 	}
 
@@ -115,11 +116,11 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 					%s
       			\resumeItemListEnd
 			`,
-			experience.Role,
-			experience.StartDate,
-			experience.EndDate,
-			experience.CompanyName,
-			experience.Location,
+			latexText(experience.Role),
+			latexText(experience.StartDate),
+			latexText(experience.EndDate),
+			latexText(experience.CompanyName),
+			latexText(experience.Location),
 			bulletpointsText,
 		)
 	}
@@ -135,9 +136,9 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 					%s
       			\resumeItemListEnd
 			`,
-			project.ProjectName,
-			project.StartDate,
-			project.EndDate,
+			latexText(project.ProjectName),
+			latexText(project.StartDate),
+			latexText(project.EndDate),
 			bulletpointsText,
 		)
 	}
@@ -145,8 +146,8 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	// Skills section
 	for skillSectionTitle, skills := range resumeElements.Skills {
 		skillsText += fmt.Sprintf("\\textbf{%s}{: %s}\\\\",
-			strings.ReplaceAll(skillSectionTitle, "&", `\&`),
-			strings.ReplaceAll(strings.Join(skills, ", "), "&", `\&`),
+			latexText(skillSectionTitle),
+			latexText(strings.Join(skills, ", ")),
 		)
 	}
 
@@ -155,19 +156,19 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	resumeTemplateLatex = strings.Replace(
 		resumeTemplateLatex,
 		"FULL_NAME",
-		resumeElements.Header.FirstName+" "+resumeElements.Header.LastName,
+		latexText(resumeElements.Header.FirstName+" "+resumeElements.Header.LastName),
 		1,
 	)
 	resumeTemplateLatex = strings.Replace(
 		resumeTemplateLatex,
 		"PHONE_NUMBER",
-		resumeElements.Header.PhoneNumber,
+		latexText(resumeElements.Header.PhoneNumber),
 		1,
 	)
 	resumeTemplateLatex = strings.Replace(
 		resumeTemplateLatex,
 		"EMAIL",
-		resumeElements.Header.Email,
+		latexText(resumeElements.Header.Email),
 		2,
 	)
 	resumeTemplateLatex = strings.Replace(
@@ -199,9 +200,8 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 		if len(resumeElements.Header.RelevantCoursework) > 0 {
 			relevantCoursework := fmt.Sprintf(
 				`\item\small{\textbf{Relevant Coursework:} %s}`,
-				strings.Join(resumeElements.Header.RelevantCoursework, ", "),
+				latexText(strings.Join(resumeElements.Header.RelevantCoursework, ", ")),
 			)
-			relevantCoursework = strings.ReplaceAll(relevantCoursework, "&", `\&`)
 			involvement = strings.Replace(
 				involvement,
 				"RELEVANT_COURSEWORK",
@@ -215,10 +215,9 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 		// Adding leadership & activites
 		if len(resumeElements.Header.LeadershipAndActivities) > 0 {
 			leadershipAndActivities := fmt.Sprintf(
-				`\item\small{\textbf{Leadership & Activites:} %s}`,
-				strings.Join(resumeElements.Header.LeadershipAndActivities, ", "),
+				`\item\small{\textbf{Leadership \& Activities:} %s}`,
+				latexText(strings.Join(resumeElements.Header.LeadershipAndActivities, ", ")),
 			)
-			leadershipAndActivities = strings.ReplaceAll(leadershipAndActivities, "&", `\&`)
 			involvement = strings.Replace(
 				involvement,
 				"LEADERSHIP_ACTIVITIES",
@@ -242,7 +241,17 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	return resumeTemplateLatex, nil
 }
 
-var bulletTextEscaper = strings.NewReplacer(`\%`, `\%`, "%", `\%`, "~", `$\sim$`)
+var textEscaper = strings.NewReplacer(`\%`, `\%`, "%", `\%`, `\&`, `\&`, "&", `\&`)
+var approximation = regexp.MustCompile(`[~∼](?:\s*[0-9]+(?:[,.][0-9]+)*)?`)
+
+func latexText(text string) string {
+	text = textEscaper.Replace(text)
+	// Keep the number inside math mode, but leave units and prose outside.
+	return approximation.ReplaceAllStringFunc(text, func(match string) string {
+		number := strings.TrimLeft(match, "~∼ \t")
+		return `${\sim}` + number + "$"
+	})
+}
 
 func bulletpointsToText(bulletpoints []llm.Bulletpoint) string {
 
@@ -254,14 +263,14 @@ func bulletpointsToText(bulletpoints []llm.Bulletpoint) string {
 		// Projects sectionbulletpointText := ""
 
 		for idx, segment := range bulletpoint.Segments {
-			segmentText := bulletTextEscaper.Replace(segment.Text)
+			segmentText := segment.Text
+			if segment.Tilde && !strings.ContainsAny(segmentText, "~∼") {
+				segmentText = "~" + segmentText
+			}
+			segmentText = latexText(segmentText)
 
 			if segment.Percentage && !strings.HasSuffix(strings.TrimSpace(segmentText), "%") {
 				segmentText += `\%`
-			}
-
-			if segment.Tilde && !strings.Contains(segmentText, `$\sim$`) {
-				segmentText = `$\sim$` + segmentText
 			}
 
 			if segment.Bold {

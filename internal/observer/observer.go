@@ -20,14 +20,14 @@ import (
 )
 
 type Observer struct {
-	interval           time.Duration
-	url                string
-	db                 *sql.DB
-	lastSeenJobPosting *jobposting.Listing
+	interval time.Duration
+	url      string
+	db       *sql.DB
+	seen     map[string]bool
 }
 
 func NewObserver(interval time.Duration, url string, db *sql.DB) *Observer {
-	return &Observer{interval: interval, url: url, db: db, lastSeenJobPosting: nil}
+	return &Observer{interval: interval, url: url, db: db}
 }
 
 func (o *Observer) Watch(ctx context.Context) error {
@@ -54,7 +54,7 @@ func (o *Observer) Watch(ctx context.Context) error {
 }
 
 // Fetches new listings, and process them by pushing new listings into job queue
-// and listings table. Not the best naming convention, naming things is hard. 
+// and listings table. Not the best naming convention, naming things is hard.
 func (o *Observer) fetchAndUpdateListings(ctx context.Context) error {
 
 	listings, err := o.fetchListings(ctx)
@@ -62,15 +62,37 @@ func (o *Observer) fetchAndUpdateListings(ctx context.Context) error {
 		return err
 	}
 
-	if len(listings) == 0 {
-		return nil
+	// A listing can appear in the feed hours after its posting date. Check
+	// recent IDs instead of moving a timestamp forward on every empty poll.
+	pending, recent := o.recentListings(listings, time.Now())
+	if len(pending) > 0 {
+		if err := o.processListings(ctx, pending); err != nil {
+			return err
+		}
 	}
 
-	if err = o.processListings(ctx, listings); err != nil {
-		return err
-	}
-
+	// Only remember IDs after the database write succeeds.
+	o.seen = recent
 	return nil
+}
+
+func (o *Observer) recentListings(listings []*jobposting.Listing, now time.Time) ([]*jobposting.Listing, map[string]bool) {
+	cutoff := now.Add(-35 * time.Hour).Unix()
+	recent := make(map[string]bool)
+	var pending []*jobposting.Listing
+	for _, listing := range listings {
+		if listing.DatePosted <= cutoff || recent[listing.ID] {
+			continue
+		}
+		recent[listing.ID] = true
+		if !o.seen[listing.ID] {
+			pending = append(pending, listing)
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		return pending[i].DatePosted > pending[j].DatePosted
+	})
+	return pending, recent
 }
 
 // Fetches all listings and returns them
@@ -109,33 +131,6 @@ func (o *Observer) fetchListings(ctx context.Context) ([]*jobposting.Listing, er
 		)
 		return nil, fmt.Errorf("error when decoding listings.json into listings object. %w", err)
 	}
-
-	sort.Slice(listings, func(i, j int) bool {
-		return listings[i].DatePosted > listings[j].DatePosted
-	})
-	
-	// last seen job posting time comes from either last recorded one or an hour before
-	// now
-	var cutoffDatePosted int64
-	
-	if o.lastSeenJobPosting == nil {
-		cutoffDatePosted = time.Now().Add(-time.Hour * 35).Unix()
-	} else { cutoffDatePosted = o.lastSeenJobPosting.DatePosted }
-	
-	// filter out listings by date posted to keep only ones posted after the cutoff
-	// date (either an hour ago from now, or last recorded job posting date) 
-	n := 0
-	for _, listing := range listings {
-		if listing.DatePosted > cutoffDatePosted {
-			listings[n] = listing
-			n++
-		}
-	}
-	listings = listings[:n]
-	
-	if len(listings) > 0 {
-		o.lastSeenJobPosting = listings[0]
-	} else { o.lastSeenJobPosting = &jobposting.Listing{DatePosted: time.Now().Unix()} }
 
 	return listings, nil
 }
