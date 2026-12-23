@@ -77,7 +77,7 @@ func (o *Observer) fetchAndUpdateListings(ctx context.Context) error {
 }
 
 func (o *Observer) recentListings(listings []*jobposting.Listing, now time.Time) ([]*jobposting.Listing, map[string]bool) {
-	cutoff := now.Add(-35 * time.Hour).Unix()
+	cutoff := now.Add(-2 * time.Hour).Unix()
 	recent := make(map[string]bool)
 	var pending []*jobposting.Listing
 	for _, listing := range listings {

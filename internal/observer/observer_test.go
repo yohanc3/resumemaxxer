@@ -24,9 +24,10 @@ func TestLateListingsAfterIdlePoll(t *testing.T) {
 
 	late := &jobposting.Listing{ID: "late", DatePosted: now.Add(-time.Hour).Unix()}
 	tied := &jobposting.Listing{ID: "tied", DatePosted: first.DatePosted}
-	expired := &jobposting.Listing{ID: "expired", DatePosted: now.Add(-36 * time.Hour).Unix()}
+	pollTime := now.Add(2 * time.Minute)
+	expired := &jobposting.Listing{ID: "expired", DatePosted: pollTime.Add(-2 * time.Hour).Unix()}
 	feed = append(feed, late, late, tied, expired)
-	pending, _ = observer.recentListings(feed, now.Add(2*time.Minute))
+	pending, _ = observer.recentListings(feed, pollTime)
 	if len(pending) != 2 || pending[0] != tied || pending[1] != late {
 		t.Fatal("expected only the two new IDs, newest first")
 	}
