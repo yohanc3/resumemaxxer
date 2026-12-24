@@ -115,6 +115,8 @@ services:
   grafana:
     container_name: grafana
     image: grafana/grafana:13.2.8-slim
+    environment:
+      GF_PLUGINS_DISABLE_PLUGINS: "elasticsearch,grafana-postgresql-datasource,grafana-pyroscope-datasource,influxdb,jaeger,loki,mssql,mysql,opentsdb,stackdriver,tempo,zipkin"
     ports:
       - "3000:3000"
     volumes:
