@@ -94,8 +94,9 @@ func resumeJSON(output string) []byte {
 func (d *DeepseekClient) CreateResumeElements(
 	ctx context.Context,
 	originalResumeElements *llm.ResumeElements,
-	jobDescription string,
-) (*llm.ResumeElements, error) {
+	jobDescription, category string,
+	preferences []string,
+) (*llm.TailoredResumeElements, error) {
 
 	resumeText, err := json.Marshal(originalResumeElements)
 	if err != nil {
@@ -105,9 +106,11 @@ func (d *DeepseekClient) CreateResumeElements(
 	resp, err := d.client.Responses.New(ctx, responses.ResponseNewParams{
 		Input: responses.ResponseNewParamsInputUnion{
 			OfString: openai.String(
-				llm.RESUME_GENERATION_PROMPT + "\n\nResume elements:\n" + string(
-					resumeText,
-				) + "\n\nJob Description: " + jobDescription,
+				llm.RESUME_GENERATION_PROMPT +
+					"\nJob category: " + category +
+					"\nSelected categories: " + strings.Join(preferences, ", ") +
+					"\nResume elements: " + string(resumeText) +
+					"\nJob description: " + jobDescription,
 			),
 		},
 		Model:     "deepseek-flash",
@@ -117,7 +120,7 @@ func (d *DeepseekClient) CreateResumeElements(
 				OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
 					Name: "new_resume_bulletpoints_and_skills",
 					Description: openai.String(`
-					Bulletpoint elements from a resume such as:
+					Job match level and tailored resume elements:
 						- Experiences (company name, title, start date, end date, location, bulletpoints) 
 						- Projects (project name, role, bulletpoints)
 						- Bulletpoint - used in experiences and projects: (TextSegments) 
@@ -145,15 +148,12 @@ func (d *DeepseekClient) CreateResumeElements(
 		)
 	}
 
-	newResumeElements := &llm.ResumeElements{
-		Header:     originalResumeElements.Header,
-		Education:  originalResumeElements.Education,
-		Experience: tailoredResumeElements.Experience,
-		Projects:   tailoredResumeElements.Projects,
-		Skills:     tailoredResumeElements.Skills,
+	switch tailoredResumeElements.MatchLevel {
+	case "Limited match", "Fair match", "Good match", "Strong match":
+		return &tailoredResumeElements, nil
+	default:
+		return nil, fmt.Errorf("missing or invalid job match level")
 	}
-
-	return newResumeElements, nil
 }
 
 func (d *DeepseekClient) GetResumeElements(

@@ -5,14 +5,13 @@ import (
 )
 
 type ResumeLLM interface {
-	// Modifies user's resume experience/project descriptions and skills according to a job description
-	//
-	// It returns a [ResumeElements] object, which holds the new resume's information
+	// Tailor the resume and assess the fit for this posting in one request.
 	CreateResumeElements(
 		ctx context.Context,
 		resumeElements *ResumeElements,
-		jobDescription string,
-	) (*ResumeElements, error)
+		jobDescription, category string,
+		preferences []string,
+	) (*TailoredResumeElements, error)
 
 	// Parses a resume in string format into a structured format ([ResumeElements])
 	GetResumeElements(ctx context.Context, resume string, prompt string) (*ResumeElements, error)
@@ -27,6 +26,7 @@ type ResumeElements struct {
 }
 
 type TailoredResumeElements struct {
+	MatchLevel string `json:"match_level" jsonschema:"enum=Limited match,enum=Fair match,enum=Good match,enum=Strong match"`
 	Experience []Experience
 	Projects   []Project
 	Skills     map[string][]string

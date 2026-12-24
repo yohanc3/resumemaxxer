@@ -808,6 +808,7 @@ type Alert struct {
 	ObjectKeyBase string
 	SubscriberID  string
 	ChatID        string
+	MatchLevel    sql.NullString
 }
 
 func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
@@ -816,7 +817,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 	rows, err := t.db.QueryContext(
 		ctx,
-		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id
+		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level
 		 FROM resume_generation_queue AS r
 		 JOIN tailored_resumes AS t 
 			ON t.job_posting_id = r.job_posting_id 
@@ -841,10 +842,11 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.SubscriberID,
 			&alert.ObjectKeyBase,
 			&alert.ChatID,
+			&alert.MatchLevel,
 		)
 
 		if err != nil {
-			return nil
+			return err
 		}
 
 		alerts = append(alerts, &alert)
@@ -898,6 +900,11 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 		Bytes: resumeFilePDFBytes,
 	})
 	doc.Caption = "New role from " + alert.CompanyName
+	if alert.MatchLevel.Valid {
+		doc.Caption += "\n" + alert.MatchLevel.String
+	} else {
+		doc.Caption += "\nMatch unavailable"
+	}
 	doc.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonURL("Apply", alert.JobPostingURL),
