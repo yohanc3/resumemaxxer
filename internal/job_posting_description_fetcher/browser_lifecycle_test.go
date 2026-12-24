@@ -74,7 +74,12 @@ func TestBrowserLifecycle(t *testing.T) {
 			t.Fatalf("job %s: got %q, error %v", id, description, err)
 		}
 		if id == "first" {
-			j.lastUsed = time.Now().Add(-6 * time.Minute)
+			j.lastUsed = time.Now().Add(-55 * time.Second)
+			poll()
+			if j.scraper == nil {
+				t.Fatal("browser closed before one idle minute")
+			}
+			j.lastUsed = time.Now().Add(-time.Minute)
 			poll()
 			if j.scraper != nil {
 				t.Fatal("idle browser still open")

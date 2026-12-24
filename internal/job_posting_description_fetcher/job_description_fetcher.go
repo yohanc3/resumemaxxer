@@ -83,7 +83,7 @@ func (j *JobDescriptionFetcher) processMissingJobDescriptions(ctx context.Contex
 	}
 
 	if len(missingJobDescriptions) == 0 && len(j.sem) == 0 {
-		if time.Since(j.lastUsed) >= 5*time.Minute {
+		if time.Since(j.lastUsed) >= time.Minute {
 			j.closeScraper()
 		}
 		return nil
