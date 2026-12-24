@@ -78,9 +78,10 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 	rows, err := tx.QueryContext(ctx, `
 			SELECT
 				r.id, r.job_posting_id, j.formatted_description, 
-				j.company_name, r.subscriber_id, r.retries, r.status
+				j.company_name, r.subscriber_id, r.retries, r.status, j.category, s.preferences
 			FROM resume_generation_queue AS r
 			JOIN job_postings j ON j.id = r.job_posting_id
+			JOIN subscribers s ON s.id = r.subscriber_id
 			WHERE 
 				(r.status IN ('create_tailored_resume'))
 				AND j.formatted_description IS NOT NULL
@@ -107,6 +108,8 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			&q.SubscriberID,
 			&q.Retries,
 			&q.Status,
+			&q.Category,
+			pq.Array(&q.Preferences),
 		)
 
 		if err != nil {

@@ -65,30 +65,35 @@ func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.Q
 		return nil, "", err
 	}
 
-	newResumeElements, err := r.resumeLLM.CreateResumeElements(
+	tailored, err := r.resumeLLM.CreateResumeElements(
 		ctx,
 		parsedResume,
 		queuejob.JobPostingDescription,
+		queuejob.Category,
+		queuejob.Preferences,
 	)
 	if err != nil {
 		return nil, "", err
 	}
 
-	generatedResume, err := json.Marshal(newResumeElements)
+	parsedResume.Experience = tailored.Experience
+	parsedResume.Projects = tailored.Projects
+	parsedResume.Skills = tailored.Skills
+	generatedResume, err := json.Marshal(parsedResume)
 	if err != nil {
 		return nil, "", fmt.Errorf("encode generated resume: %w", err)
 	}
 	var savedJobID string
 	if err := r.db.QueryRowContext(ctx, `
 		UPDATE resume_generation_queue
-		SET generated_resume = $2::jsonb
+		SET generated_resume = $2::jsonb, match_level = $3
 		WHERE id = $1
 		RETURNING id
-	`, queuejob.ID, string(generatedResume)).Scan(&savedJobID); err != nil {
+	`, queuejob.ID, string(generatedResume), tailored.MatchLevel).Scan(&savedJobID); err != nil {
 		return nil, "", fmt.Errorf("save generated resume: %w", err)
 	}
 
-	return r.resumeCompiler.CompileResume(ctx, newResumeElements, queuejob)
+	return r.resumeCompiler.CompileResume(ctx, parsedResume, queuejob)
 }
 
 func (r *ResumeHandler) ParseResume(
