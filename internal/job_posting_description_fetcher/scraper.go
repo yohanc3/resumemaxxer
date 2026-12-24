@@ -15,25 +15,37 @@ import (
 )
 
 type Scraper struct {
-	browser *rod.Browser
+	browser  *rod.Browser
+	launcher *launcher.Launcher
 }
 
 func NewScraper() (*Scraper, error) {
-	controlURL, err := launcher.New().
+	l := launcher.New().
 		Bin(os.Getenv("CHROME_BIN")).
 		Headless(true).
-		NoSandbox(true).
-		Launch()
+		NoSandbox(true)
+	controlURL, err := l.Launch()
 	if err != nil {
-		return nil, fmt.Errorf("error when launching browser")
+		return nil, fmt.Errorf("error when launching browser: %w", err)
 	}
 
 	browser := rod.New().ControlURL(controlURL)
 	if err := browser.Connect(); err != nil {
+		l.Kill()
+		l.Cleanup()
 		return nil, fmt.Errorf("error when attempting to control browser: %w", err)
 	}
 
-	return &Scraper{browser: browser}, nil
+	return &Scraper{browser: browser, launcher: l}, nil
+}
+
+func (s *Scraper) Close() error {
+	err := s.browser.Timeout(5 * time.Second).Close()
+	if err != nil {
+		s.launcher.Kill()
+	}
+	s.launcher.Cleanup()
+	return err
 }
 
 func (s *Scraper) GetPageText(ctx context.Context, url string) (string, error) {
@@ -44,11 +56,17 @@ func (s *Scraper) GetPageText(ctx context.Context, url string) (string, error) {
 	}
 
 	// Create browser page at given url
-	page, err := s.browser.Page(proto.TargetCreateTarget{URL: url})
+	pageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	page, err := s.browser.Context(pageCtx).Page(proto.TargetCreateTarget{URL: url})
 	if err != nil {
 		return "", fmt.Errorf("error when opening browser page: %w", err)
 	}
-	defer page.Close()
+	defer func() {
+		closeCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = page.Context(closeCtx).Close()
+	}()
 
 	// Create a shallow copy of page to control page stablization timeout
 	stablePage := page.Context(ctx).Timeout(time.Second * 30)

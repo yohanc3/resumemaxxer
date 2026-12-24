@@ -7,13 +7,14 @@ import (
 	"testing"
 )
 
-func TestFetchURL(t *testing.T){
+func TestFetchURL(t *testing.T) {
 
 	scraper, err := NewScraper()
 	if err != nil {
 		t.Fatalf("Scraper return error: %v", err.Error())
 	}
 
+	defer scraper.Close()
 	t.Run("fetching complex html job description", func(t *testing.T) {
 		autozoneURL := "https://egud.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/155451?utm_source=Simplify&ref=Simplify"
 
@@ -28,11 +29,11 @@ func TestFetchURL(t *testing.T){
 		}
 
 		for _, w := range want {
-			if !strings.Contains(Normalize(got), Normalize(w)){
+			if !strings.Contains(Normalize(got), Normalize(w)) {
 				t.Fatalf("Fetched text doesn't contain: %v", w)
 			}
 		}
-	
+
 		os.WriteFile("jobdescription.txt", []byte(Normalize(got)), 0644)
 
 	})
