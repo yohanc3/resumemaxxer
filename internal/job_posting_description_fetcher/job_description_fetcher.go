@@ -5,24 +5,18 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/signal"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/yohanc3/resumemaxxer/internal/metrics"
 )
 
 type JobDescriptionFetcher struct {
-	db      *sql.DB
-	sem     chan struct{}
-	wg      sync.WaitGroup
-	scraper PageTextFetcher
-}
-
-type PageTextFetcher interface {
-	GetPageText(context.Context, string) (string, error)
+	db       *sql.DB
+	sem      chan struct{}
+	wg       sync.WaitGroup
+	scraper  *Scraper
+	lastUsed time.Time
 }
 
 type MissingJobDescriptionURL struct {
@@ -30,21 +24,25 @@ type MissingJobDescriptionURL struct {
 	job_posting_id string
 }
 
-func NewJobDescriptionFetcher(db *sql.DB, SEMAPHORE_LENGTH int) (*JobDescriptionFetcher, error) {
-	scraper, err := NewScraper()
-	if err != nil {
-		return nil, err
-	}
+func NewJobDescriptionFetcher(db *sql.DB, workers int) *JobDescriptionFetcher {
+	return &JobDescriptionFetcher{db: db, sem: make(chan struct{}, workers)}
+}
 
-	return &JobDescriptionFetcher{db: db, sem: make(chan struct{}, SEMAPHORE_LENGTH), scraper: scraper}, nil
+func (j *JobDescriptionFetcher) closeScraper() {
+	j.wg.Wait()
+	if j.scraper != nil {
+		if err := j.scraper.Close(); err != nil {
+			slog.Error("error closing browser", "error", err)
+		}
+		j.scraper = nil
+	}
 }
 
 func (j *JobDescriptionFetcher) Start(ctx context.Context) error {
-
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	defer j.closeScraper()
 
 	ticker := time.NewTicker(time.Second * 5)
+	defer ticker.Stop()
 
 	for {
 		select {
@@ -62,10 +60,35 @@ func (j *JobDescriptionFetcher) Start(ctx context.Context) error {
 
 func (j *JobDescriptionFetcher) processMissingJobDescriptions(ctx context.Context) error {
 
+	if j.scraper == nil {
+		// Check for work before claiming rows so a failed launch leaves jobs enqueued.
+		var pending bool
+		err := j.db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM job_description_fetch_queue WHERE status = 'enqueued'
+		)`).Scan(&pending)
+		if err != nil || !pending {
+			return err
+		}
+
+		j.scraper, err = NewScraper()
+		if err != nil {
+			return err
+		}
+		j.lastUsed = time.Now()
+	}
+
 	missingJobDescriptions, err := j.getMissingJobDescriptionsURLs(ctx)
 	if err != nil {
 		return err
 	}
+
+	if len(missingJobDescriptions) == 0 && len(j.sem) == 0 {
+		if time.Since(j.lastUsed) >= 5*time.Minute {
+			j.closeScraper()
+		}
+		return nil
+	}
+	j.lastUsed = time.Now()
 
 	for _, job := range missingJobDescriptions {
 		j.sem <- struct{}{}
@@ -82,7 +105,7 @@ func (j *JobDescriptionFetcher) processMissingJobDescriptions(ctx context.Contex
 			jobDescription, err := j.fetchJobDescription(ctx, job)
 			metrics.ScraperDuration.Observe(time.Since(start).Seconds())
 			if err != nil {
-				slog.ErrorContext(ctx, "error when getting job description", slog.String("error", err.Error()))	
+				slog.ErrorContext(ctx, "error when getting job description", slog.String("error", err.Error()))
 			}
 
 			err = j.saveJobDescription(ctx, jobDescription, job)
@@ -136,15 +159,13 @@ func (j *JobDescriptionFetcher) saveJobDescription(ctx context.Context, jobDescr
 	if err != nil {
 		return err
 	}
-	
+
 	if rowsAffected > 0 {
 		slog.InfoContext(ctx, "successfullly saved formatted job description", slog.String("job_posting_id", job.job_posting_id))
 	}
 
 	return nil
 }
-
-
 
 func (j *JobDescriptionFetcher) getMissingJobDescriptionsURLs(ctx context.Context) ([]*MissingJobDescriptionURL, error) {
 
