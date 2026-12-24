@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
 	"github.com/yohanc3/resumemaxxer/internal/llm"
@@ -95,7 +96,7 @@ func (r *ResumeHandler) ParseResume(
 	fileBytes []byte,
 ) (*llm.ResumeElements, error) {
 
-	resumeText, err := ExtractPDFText(fileBytes)
+	resumeText, github, linkedin, err := extractResumePDF(fileBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +105,11 @@ func (r *ResumeHandler) ParseResume(
 		return nil, err
 	}
 
+	if strings.TrimSpace(elements.Header.GithubLink) == "" {
+		elements.Header.GithubLink = github
+	}
+	if strings.TrimSpace(elements.Header.LinkedinLink) == "" {
+		elements.Header.LinkedinLink = linkedin
+	}
 	return elements, nil
-
 }

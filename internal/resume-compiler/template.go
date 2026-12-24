@@ -120,13 +120,7 @@ var resume_template = `
 %----------HEADING----------
 \begin{center}
     \textbf{\Huge \scshape FULL_NAME} \\ \vspace{1pt}
-    \small \href{mailto:EMAIL}{\underline{EMAIL}} $|$
-    \nolinkurl{GITHUB}
-    $|$
-    \nolinkurl{LINKEDIN}
-    $|$
-    \underline{PHONE_NUMBER}
-    % --- Add if needed --- $|$ \small US Citizen
+    \small CONTACT_INFO
 \end{center}
 
 \section{Education}

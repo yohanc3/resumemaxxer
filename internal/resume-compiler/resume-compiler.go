@@ -81,6 +81,22 @@ func profileURLText(link string) string {
 	return strings.TrimPrefix(link, "www.")
 }
 
+func contactInfo(header llm.Header) string {
+	var contacts []string
+	if email := strings.TrimSpace(header.Email); email != "" {
+		contacts = append(contacts, fmt.Sprintf(`\href{mailto:%s}{\underline{%s}}`, latexText(email), latexText(email)))
+	}
+	for _, link := range []string{header.GithubLink, header.LinkedinLink} {
+		if profile := profileURLText(link); profile != "" {
+			contacts = append(contacts, `\nolinkurl{`+profile+`}`)
+		}
+	}
+	if phone := strings.TrimSpace(header.PhoneNumber); phone != "" {
+		contacts = append(contacts, `\underline{`+latexText(phone)+`}`)
+	}
+	return strings.Join(contacts, ` $|$ `)
+}
+
 func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElements) (string, error) {
 	resumeTemplateLatex := GetResumeTemplate()
 
@@ -161,26 +177,8 @@ func (r *ResumeCompiler) ResumeElementsToLatex(resumeElements *llm.ResumeElement
 	)
 	resumeTemplateLatex = strings.Replace(
 		resumeTemplateLatex,
-		"PHONE_NUMBER",
-		latexText(resumeElements.Header.PhoneNumber),
-		1,
-	)
-	resumeTemplateLatex = strings.Replace(
-		resumeTemplateLatex,
-		"EMAIL",
-		latexText(resumeElements.Header.Email),
-		2,
-	)
-	resumeTemplateLatex = strings.Replace(
-		resumeTemplateLatex,
-		"LINKEDIN",
-		profileURLText(resumeElements.Header.LinkedinLink),
-		1,
-	)
-	resumeTemplateLatex = strings.Replace(
-		resumeTemplateLatex,
-		"GITHUB",
-		profileURLText(resumeElements.Header.GithubLink),
+		"CONTACT_INFO",
+		contactInfo(resumeElements.Header),
 		1,
 	)
 
