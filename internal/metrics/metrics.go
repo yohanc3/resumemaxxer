@@ -35,6 +35,10 @@ var (
 		Name: "job_delegator_oldest_queued_job_age_seconds",
 		Help: "Age of the oldest waiting resume job at the last poll.",
 	})
+	JobDetailsActiveWorkers = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "job_delegator_job_details_active_workers",
+		Help: "Workers extracting shared job details.",
+	})
 	ResumeActiveWorkers = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "job_delegator_active_workers",
 		Help: "Workers processing resume jobs.",

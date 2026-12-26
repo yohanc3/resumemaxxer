@@ -17,6 +17,12 @@ type ResumeLLM interface {
 	GetResumeElements(ctx context.Context, resume string, prompt string) (*ResumeElements, error)
 }
 
+type JobDetails struct {
+	Role         string `json:"role"`
+	JobType      string `json:"job_type" jsonschema:"enum=internship,enum=new_grad,enum=unknown"`
+	F1Acceptance string `json:"f1_acceptance" jsonschema:"enum=accepted,enum=excluded,enum=unknown"`
+}
+
 type ResumeElements struct {
 	Header     Header
 	Education  []Education

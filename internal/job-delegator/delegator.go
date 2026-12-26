@@ -5,32 +5,37 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/lib/pq"
 	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
+	"github.com/yohanc3/resumemaxxer/internal/llm"
 	"github.com/yohanc3/resumemaxxer/internal/metrics"
-	resumecompiler "github.com/yohanc3/resumemaxxer/internal/resume-compiler"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
 )
 
+type JobDetailsClient interface {
+	GetJobDetails(ctx context.Context, title, description string) (llm.JobDetails, error)
+}
+
 type jobDelegator struct {
-	db             *sql.DB
-	interval       time.Duration
-	resumeBuilder  *resumehandler.ResumeHandler
-	resumeCompiler *resumecompiler.ResumeCompiler
-	objectstorage  objectstorage.ObjectStorage
-	wg             sync.WaitGroup
-	sem            chan struct{}
+	db            *sql.DB
+	interval      time.Duration
+	resumeBuilder *resumehandler.ResumeHandler
+	detailsClient JobDetailsClient
+	objectstorage objectstorage.ObjectStorage
+	wg            sync.WaitGroup
+	sem           chan struct{}
 }
 
 func NewJobDelegator(
 	db *sql.DB,
 	interval time.Duration,
 	resumeBuilder *resumehandler.ResumeHandler,
-	resumeCompiler *resumecompiler.ResumeCompiler,
+	detailsClient JobDetailsClient,
 	objectStorage objectstorage.ObjectStorage,
 	SEMAPHORE_LENGTH int,
 ) *jobDelegator {
@@ -38,31 +43,150 @@ func NewJobDelegator(
 		db:            db,
 		interval:      interval,
 		resumeBuilder: resumeBuilder,
+		detailsClient: detailsClient,
 		objectstorage: objectStorage,
 		sem:           make(chan struct{}, SEMAPHORE_LENGTH),
 	}
 }
 
 func (j *jobDelegator) Start(ctx context.Context) error {
+	var pool sync.WaitGroup
+	pool.Go(func() { j.runDetailsPool(ctx) })
+	defer pool.Wait()
 
 	ticker := time.NewTicker(j.interval)
 	defer ticker.Stop()
-
 	for {
 		select {
-
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := j.DelegateJobs(ctx); err != nil {
-				slog.ErrorContext(
-					ctx,
-					"error when delegating jobs",
-					slog.String("error", err.Error()),
-				)
+			if err := j.DelegateJobs(ctx); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "error delegating resume jobs", "error", err)
 			}
 		}
 	}
+}
+
+const detailsWorkerCount = 3
+
+type detailsJob struct {
+	id, title, description string
+}
+
+func (j *jobDelegator) runDetailsPool(ctx context.Context) {
+	jobs := make(chan detailsJob, detailsWorkerCount)
+	completed := make(chan string, detailsWorkerCount)
+	var workers sync.WaitGroup
+	for range detailsWorkerCount {
+		workers.Go(func() {
+			for job := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := j.fetchJobDetails(ctx, job); err != nil && ctx.Err() == nil {
+					slog.ErrorContext(ctx, "error fetching job details", "error", err)
+				}
+				completed <- job.id
+			}
+		})
+	}
+	defer workers.Wait()
+	defer close(jobs)
+
+	// Only the poller tracks outstanding jobs, including calls that outlive their reservation.
+	active := make([]string, 0, detailsWorkerCount)
+	ticker := time.NewTicker(j.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-completed:
+			i := slices.Index(active, id)
+			active = slices.Delete(active, i, i+1)
+		case <-ticker.C:
+			if len(active) == detailsWorkerCount {
+				continue
+			}
+			batch, err := j.claimDetailsJobs(ctx, active)
+			if err != nil {
+				slog.ErrorContext(ctx, "error claiming job details", "error", err)
+				continue
+			}
+			for _, job := range batch {
+				active = append(active, job.id)
+				jobs <- job
+			}
+		}
+	}
+}
+
+func (j *jobDelegator) claimDetailsJobs(ctx context.Context, active []string) ([]detailsJob, error) {
+	// Reserve only enough postings for free workers. The row locks end before
+	// any API calls, and a crashed process leaves jobs retryable after a minute.
+	rows, err := j.db.QueryContext(ctx, `
+		UPDATE job_postings
+		SET details_retry_at = NOW() + INTERVAL '1 minute'
+		WHERE id IN (
+			SELECT id FROM job_postings
+			WHERE details_status = 'pending' AND details_retry_at <= NOW()
+			  AND formatted_description IS NOT NULL
+			  AND NOT (id = ANY($1::uuid[]))
+			ORDER BY date_posted DESC NULLS LAST, id
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, COALESCE(title, ''), formatted_description
+	`, pq.Array(active), detailsWorkerCount-len(active))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []detailsJob
+	for rows.Next() {
+		var job detailsJob
+		if err := rows.Scan(&job.id, &job.title, &job.description); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+func (j *jobDelegator) fetchJobDetails(ctx context.Context, job detailsJob) error {
+	metrics.JobDetailsActiveWorkers.Inc()
+	defer metrics.JobDetailsActiveWorkers.Dec()
+	requestCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	details, err := j.detailsClient.GetJobDetails(requestCtx, job.title, job.description)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		// Stop after three failed requests without spending any subscriber retries.
+		_, saveErr := j.db.ExecContext(ctx, `
+			UPDATE job_postings
+			SET details_failures = details_failures + 1,
+			    details_status = CASE WHEN details_failures + 1 >= 3 THEN 'failed' ELSE 'pending' END
+			WHERE id = $1 AND details_status = 'pending'
+		`, job.id)
+		if saveErr != nil {
+			return fmt.Errorf("record details failure for %s: %w", job.id, saveErr)
+		}
+		return fmt.Errorf("fetch details for %s: %w", job.id, err)
+	}
+
+	_, err = j.db.ExecContext(ctx, `
+		UPDATE job_postings
+		SET role = $2, job_type = $3, f1_acceptance = $4, details_status = 'ready'
+		WHERE id = $1 AND details_status = 'pending'
+	`, job.id, details.Role, details.JobType, details.F1Acceptance)
+	if err != nil {
+		return fmt.Errorf("save details for %s: %w", job.id, err)
+	}
+	return nil
 }
 
 func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
@@ -78,13 +202,14 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 	rows, err := tx.QueryContext(ctx, `
 			SELECT
 				r.id, r.job_posting_id, j.formatted_description, 
-				j.company_name, r.subscriber_id, r.retries, r.status, j.category, s.preferences
+				COALESCE(j.company_name, r.company_name), r.subscriber_id, r.retries, r.status,
+				COALESCE(j.category, ''), s.preferences
 			FROM resume_generation_queue AS r
 			JOIN job_postings j ON j.id = r.job_posting_id
 			JOIN subscribers s ON s.id = r.subscriber_id
-			WHERE 
-				(r.status IN ('create_tailored_resume'))
-				AND j.formatted_description IS NOT NULL
+			WHERE r.status = 'create_tailored_resume'
+			  AND j.details_status = 'ready'
+			  AND j.formatted_description IS NOT NULL
 			ORDER BY r.created_at
 			LIMIT 3
 			FOR UPDATE OF r SKIP LOCKED
@@ -186,7 +311,7 @@ func (j *jobDelegator) updateQueueMetrics(ctx context.Context, activeIDs []strin
 		FROM resume_generation_queue AS r
 		JOIN job_postings AS j ON j.id = r.job_posting_id
 		WHERE r.status = 'create_tailored_resume'
-		  AND j.formatted_description IS NOT NULL
+		  AND j.details_status = 'ready' AND j.formatted_description IS NOT NULL
 		  AND NOT (r.id = ANY($1::uuid[]))
 	`, pq.Array(activeIDs)).Scan(&depth, &age)
 	if err != nil {
