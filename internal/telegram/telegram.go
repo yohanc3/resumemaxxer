@@ -34,6 +34,8 @@ type TelegramHandler struct {
 	sem                    chan struct{}
 	currentSignupQueueJobs map[string]*SignupQueueJob
 	SIGNUP_WORKER_LENGTH   int
+	// Run processes commands and callbacks in order. Workers never access these drafts.
+	settings map[int64]*settingsDraft
 }
 
 type SignupQueueJob struct {
@@ -62,6 +64,7 @@ func NewTelegramHandler(
 		bot:                    bot,
 		resumeHandler:          resumeHandler,
 		currentSignupQueueJobs: c,
+		settings:               make(map[int64]*settingsDraft),
 		SIGNUP_WORKER_LENGTH:   SIGNUP_WORKER_LENGTH,
 	}
 }
@@ -98,6 +101,11 @@ func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.Updat
 			case update.CallbackQuery != nil:
 				if err := t.handleUserPreferencesCallback(ctx, update.CallbackQuery); err != nil {
 					slog.ErrorContext(ctx, "error handling preferences", "error", err)
+				}
+
+			case update.Message != nil && update.Message.IsCommand() && update.Message.Command() == "settings":
+				if err := t.openSettings(ctx, update.Message); err != nil {
+					slog.ErrorContext(ctx, "error opening settings", "error", err)
 				}
 
 			// handle case where user is starting signup process
@@ -636,6 +644,7 @@ type Alert struct {
 	Role          string
 	Category      string
 	JobType       string
+	Preferences   []string
 	F1Mode        string
 	F1Acceptance  string
 }
@@ -664,7 +673,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 		ctx,
 		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level,
 		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''), COALESCE(j.job_type, ''),
-		        s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
+		        s.preferences, s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
 		 FROM resume_generation_queue AS r
 		 JOIN job_postings AS j ON j.id = r.job_posting_id
 		 JOIN tailored_resumes AS t
@@ -696,6 +705,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.Role,
 			&alert.Category,
 			&alert.JobType,
+			pq.Array(&alert.Preferences),
 			&alert.F1Mode,
 			&alert.F1Acceptance,
 		)
@@ -775,7 +785,7 @@ func (a *Alert) caption() string {
 func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 
 	// The subscriber may have changed their preference since the PDF was generated.
-	if alert.F1Mode == "only" && alert.F1Acceptance != "accepted" {
+	if !slices.Contains(alert.Preferences, alert.Category) || (alert.F1Mode == "only" && alert.F1Acceptance != "accepted") {
 		_, err := t.db.ExecContext(ctx, `
 			UPDATE resume_generation_queue
 			SET status = 'skipped'

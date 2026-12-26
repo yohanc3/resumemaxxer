@@ -72,6 +72,15 @@ func main() {
 		slog.Error("error when starting up telegram bot", slog.String("error", err.Error()))
 		return
 	}
+
+	commands := tgbotapi.NewSetMyCommands(
+		tgbotapi.BotCommand{Command: "start", Description: "Upload your resume"},
+		tgbotapi.BotCommand{Command: "settings", Description: "Edit job alerts"},
+	)
+	if _, err := bot.Request(commands); err != nil {
+		slog.Error("could not register Telegram commands", "error", err)
+	}
+
 	telegramHandler := telegram.NewTelegramHandler(db, r2, bot, resumeHandler, SIGNUP_WORKER_LENGTH)
 
 	path := "/" + rand.Text()

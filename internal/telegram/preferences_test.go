@@ -50,7 +50,7 @@ func TestPreferencesKeyboard(t *testing.T) {
 	}
 }
 
-func TestSignupPreferences(t *testing.T) {
+func preferencesDB(t *testing.T) *sql.DB {
 	dsn := os.Getenv("TELEGRAM_TEST_DSN")
 	if dsn == "" {
 		t.Skip("set TELEGRAM_TEST_DSN to a migrated test database")
@@ -60,7 +60,7 @@ func TestSignupPreferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	db.SetMaxOpenConns(1)
 
 	// Temporary tables stay on this connection for the entire signup.
@@ -76,6 +76,11 @@ func TestSignupPreferences(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	return db
+}
+
+func TestSignupPreferences(t *testing.T) {
+	db := preferencesDB(t)
 	var id string
 	if err := db.QueryRow("SELECT id FROM subscribers").Scan(&id); err != nil {
 		t.Fatal(err)
@@ -98,7 +103,7 @@ func TestSignupPreferences(t *testing.T) {
 	tap("only")
 
 	var unchanged bool
-	err = db.QueryRow("SELECT cardinality(preferences)=0 AND f1_alert_mode='all' FROM subscribers").Scan(&unchanged)
+	err := db.QueryRow("SELECT cardinality(preferences)=0 AND f1_alert_mode='all' FROM subscribers").Scan(&unchanged)
 	if err != nil || !unchanged {
 		t.Fatalf("published unfinished choices: %v", err)
 	}
