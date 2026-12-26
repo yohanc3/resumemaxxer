@@ -203,7 +203,8 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			SELECT
 				r.id, r.job_posting_id, j.formatted_description, 
 				COALESCE(j.company_name, r.company_name), r.subscriber_id, r.retries, r.status,
-				COALESCE(j.category, ''), s.preferences
+				COALESCE(j.category, ''), s.preferences,
+				s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
 			FROM resume_generation_queue AS r
 			JOIN job_postings j ON j.id = r.job_posting_id
 			JOIN subscribers s ON s.id = r.subscriber_id
@@ -235,6 +236,8 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			&q.Status,
 			&q.Category,
 			pq.Array(&q.Preferences),
+			&q.F1Mode,
+			&q.F1Acceptance,
 		)
 
 		if err != nil {
@@ -269,7 +272,19 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 	for _, q := range queueJobs {
 		activeIDs = append(activeIDs, q.ID)
 
-		// Trigger rcreation step
+		// Skip before allocating a worker or spending tokens on a tailored resume.
+		if q.F1Mode == "only" && q.F1Acceptance != "accepted" {
+			_, err := j.db.ExecContext(ctx, `
+				UPDATE resume_generation_queue
+				SET status = 'skipped'
+				WHERE id = $1 AND status = 'create_tailored_resume'
+			`, q.ID)
+			if err != nil {
+				slog.ErrorContext(ctx, "could not skip resume", "job_id", q.ID, "error", err)
+			}
+			continue
+		}
+
 		j.sem <- struct{}{}
 		j.wg.Add(1)
 
