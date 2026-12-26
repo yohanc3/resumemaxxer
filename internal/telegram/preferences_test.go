@@ -101,6 +101,7 @@ func TestSignupPreferences(t *testing.T) {
 	tap("Submit")
 	tap("Software")
 	tap("only")
+	tap("new_grad")
 
 	var unchanged bool
 	err := db.QueryRow("SELECT cardinality(preferences)=0 AND f1_alert_mode='all' FROM subscribers").Scan(&unchanged)
@@ -113,7 +114,7 @@ func TestSignupPreferences(t *testing.T) {
 	var saved bool
 	err = db.QueryRow(`
 		SELECT preferences[1]='Software' AND f1_alert_mode='only'
-		   AND status='notify_user' AND preferences_draft IS NULL
+		   AND job_type_preference='new_grad' AND status='notify_user' AND preferences_draft IS NULL
 		FROM subscribers s JOIN subscription_queue q ON q.subscriber_id=s.id
 	`).Scan(&saved)
 	if err != nil || !saved {

@@ -32,11 +32,11 @@ func (t *TelegramHandler) openSettings(ctx context.Context, msg *tgbotapi.Messag
 
 	// Each resume upload creates a subscriber. Open the most recent signup for this chat.
 	err := t.db.QueryRowContext(ctx, `
-		SELECT s.id, q.status, s.preferences, s.f1_alert_mode, q.preferences_draft
+		SELECT s.id, q.status, s.preferences, s.f1_alert_mode, s.job_type_preference, q.preferences_draft
 		FROM subscribers s JOIN subscription_queue q ON q.subscriber_id = s.id
 		WHERE s.chat_id = $1
 		ORDER BY s.created_at DESC LIMIT 1
-	`, chatID).Scan(&draft.subscriberID, &status, pq.Array(&p.Categories), &p.F1Mode, &pending)
+	`, chatID).Scan(&draft.subscriberID, &status, pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &pending)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -77,15 +77,15 @@ func (t *TelegramHandler) editSettings(ctx context.Context, chatID int64, draft 
 	case "cancel":
 		confirmation = "Changes canceled."
 	case "Submit":
-		if len(p.Categories) == 0 {
-			return answer("Select at least one category.")
+		if problem := p.validationError(); problem != "" {
+			return answer(problem)
 		}
 
 		var savedID string
 		err := t.db.QueryRowContext(ctx, `
-			UPDATE subscribers SET preferences = $1, f1_alert_mode = $2
-			WHERE id = $3 AND chat_id = $4 RETURNING id
-		`, pq.Array(p.Categories), p.F1Mode, draft.subscriberID, chatID).Scan(&savedID)
+			UPDATE subscribers SET preferences = $1, f1_alert_mode = $2, job_type_preference = $3
+			WHERE id = $4 AND chat_id = $5 RETURNING id
+		`, pq.Array(p.Categories), p.F1Mode, p.JobType, draft.subscriberID, chatID).Scan(&savedID)
 		if err != nil {
 			_ = answer("Could not save preferences. Try again.")
 			return err

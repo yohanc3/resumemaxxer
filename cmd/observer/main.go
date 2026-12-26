@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -15,13 +16,13 @@ import (
 )
 
 func main() {
-	
+
 	err := config.LoadConfig()
 	if err != nil {
 		slog.Error("Cannot load env variables. Exiting observer.", slog.String("error", err.Error()))
 		return
 	}
-	
+
 	// DB setup
 	db, err := db.GetDB()
 	if err != nil {
@@ -30,12 +31,17 @@ func main() {
 	}
 	defer db.Close()
 
-	obs := observer.NewObserver(
-			time.Second * 3,
-			"https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/refs/heads/dev/.github/scripts/listings.json",
-			db,
-		)
-	
+	internships := observer.NewObserver(
+		time.Second*3,
+		"https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/refs/heads/dev/.github/scripts/listings.json",
+		"internship", db,
+	)
+	graduates := observer.NewObserver(
+		3*time.Second,
+		"https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/refs/heads/dev/.github/scripts/listings.json",
+		"new_grad", db,
+	)
+
 	// Initializing observer
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -43,10 +49,9 @@ func main() {
 	metrics.StartMetricsServer(":9091",
 		metrics.JobsDiscoveredTotal,
 	)
-	
-	if err := obs.Watch(ctx); err != nil {
-		slog.Error("error when watching with observer", slog.String("error", err.Error()))
-		return
-	}
 
+	var feeds sync.WaitGroup
+	feeds.Go(func() { internships.Watch(ctx) })
+	feeds.Go(func() { graduates.Watch(ctx) })
+	feeds.Wait()
 }

@@ -24,6 +24,9 @@ type QueueJob struct {
 	JobPostingDescription string
 	Category              string
 	Preferences           []string
+	JobType               string
+	SourceJobType         string
+	PreferredJobType      string
 	F1Mode                string
 	F1Acceptance          string
 	SubscriberID          string
