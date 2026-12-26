@@ -19,7 +19,7 @@ import (
 type DeepseekClient struct {
 	client                                openai.Client
 	llmResumeElementsFormatSchema         map[string]any
-	llmNewResumeElementsFormatSchema      map[string]any
+	jobDetailsSchema                      map[string]any
 	llmTailoredResumeElementsFormatSchema map[string]any
 }
 
@@ -39,7 +39,13 @@ func NewDeepseekClient(baseURL string, apiKey string) (*DeepseekClient, error) {
 		)
 	}
 
+	jobDetailsSchema, err := llm.GenerateSchema[llm.JobDetails]()
+	if err != nil {
+		return nil, fmt.Errorf("generate job details schema: %w", err)
+	}
+
 	return &DeepseekClient{
+		jobDetailsSchema: jobDetailsSchema,
 		client: openai.NewClient(
 			option.WithAPIKey(apiKey),
 			option.WithBaseURL(baseURL),
@@ -89,6 +95,47 @@ func resumeJSON(output string) []byte {
 		output = strings.TrimSuffix(output, "```")
 	}
 	return []byte(output)
+}
+
+func (d *DeepseekClient) GetJobDetails(ctx context.Context, title, description string) (llm.JobDetails, error) {
+	var details llm.JobDetails
+	resp, err := d.client.Responses.New(ctx, responses.ResponseNewParams{
+		Input: responses.ResponseNewParamsInputUnion{
+			OfString: openai.String(llm.JOB_DETAILS_PROMPT + "\nTitle: " + title + "\nDescription: " + description),
+		},
+		Model:     "deepseek-flash",
+		Reasoning: shared.ReasoningParam{Effort: shared.ReasoningEffortNone},
+		Text: responses.ResponseTextConfigParam{
+			Format: responses.ResponseFormatTextConfigUnionParam{
+				OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
+					Name:   "job_details",
+					Schema: d.jobDetailsSchema,
+				},
+			},
+		},
+	}, option.WithMaxRetries(0))
+	if err != nil {
+		return details, fmt.Errorf("request job details: %w", err)
+	}
+	recordUsage(resp, metrics.DelegatorLLMTokensTotal, metrics.DelegatorLLMCostUSDTotal)
+	if err := json.Unmarshal(resumeJSON(resp.OutputText()), &details); err != nil {
+		return details, fmt.Errorf("decode job details: %w", err)
+	}
+
+	details.Role = strings.Join(strings.Fields(details.Role), " ")
+	if details.Role == "" {
+		details.Role = strings.Join(strings.Fields(title), " ")
+	}
+	if details.Role == "" {
+		return details, fmt.Errorf("missing job role")
+	}
+	if details.JobType != "internship" && details.JobType != "new_grad" {
+		details.JobType = "unknown"
+	}
+	if details.F1Acceptance != "accepted" && details.F1Acceptance != "excluded" {
+		details.F1Acceptance = "unknown"
+	}
+	return details, nil
 }
 
 func (d *DeepseekClient) CreateResumeElements(

@@ -44,6 +44,7 @@ func main() {
 		metrics.ResumeQueueDepth,
 		metrics.OldestResumeJobAge,
 		metrics.ResumeActiveWorkers,
+		metrics.JobDetailsActiveWorkers,
 		metrics.JobRetriesTotal,
 		metrics.DeadLetterJobsTotal,
 		metrics.DelegatorLLMTokensTotal,
@@ -75,6 +76,7 @@ func main() {
 			"error when creating deepseek client",
 			slog.String("error", err.Error()),
 		)
+		return
 	}
 
 	resumeCompiler, cleanup, err := resumecompiler.NewResumeCompiler()
@@ -111,7 +113,7 @@ func main() {
 		db,
 		time.Second*time.Duration(config.Cfg.DelegatorIntervalSeconds),
 		resumeBuilder,
-		resumeCompiler,
+		deepseekClient,
 		r2,
 		SEMAPHORE_LENGTH,
 	)

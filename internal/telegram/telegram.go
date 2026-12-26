@@ -809,6 +809,9 @@ type Alert struct {
 	SubscriberID  string
 	ChatID        string
 	MatchLevel    sql.NullString
+	Role          string
+	Category      string
+	JobType       string
 }
 
 func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
@@ -817,14 +820,16 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 	rows, err := t.db.QueryContext(
 		ctx,
-		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level
+		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level,
+		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''), COALESCE(j.job_type, '')
 		 FROM resume_generation_queue AS r
+		 JOIN job_postings AS j ON j.id = r.job_posting_id
 		 JOIN tailored_resumes AS t 
 			ON t.job_posting_id = r.job_posting_id 
 		  	AND t.subscriber_id = r.subscriber_id
 		 JOIN subscribers AS s
 			ON s.id = r.subscriber_id
-		 WHERE r.status = 'deliver'
+		 WHERE r.status = 'deliver' AND j.details_status = 'ready'
 		 LIMIT 10
 		`,
 	)
@@ -843,6 +848,9 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.ObjectKeyBase,
 			&alert.ChatID,
 			&alert.MatchLevel,
+			&alert.Role,
+			&alert.Category,
+			&alert.JobType,
 		)
 
 		if err != nil {
@@ -881,6 +889,37 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 	return nil
 }
 
+func (a *Alert) caption() string {
+	// Keep the caption within Telegram's limit even for long, multiline feed values.
+	field := func(value string) string {
+		text := []rune(strings.Join(strings.Fields(value), " "))
+		if len(text) > 150 {
+			return string(text[:149]) + "…"
+		}
+		return string(text)
+	}
+	headline := "New job dropped at " + field(a.CompanyName)
+	if role := field(a.Role); role != "" {
+		headline += " for the role " + role
+	}
+
+	match := "Match unavailable"
+	if a.MatchLevel.Valid {
+		match = a.MatchLevel.String
+	}
+	details := []string{match}
+	if category := field(a.Category); category != "" {
+		details = append(details, category)
+	}
+	switch a.JobType {
+	case "internship":
+		details = append(details, "Internship")
+	case "new_grad":
+		details = append(details, "New grad")
+	}
+	return headline + "\n" + strings.Join(details, " · ")
+}
+
 func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 
 	objectKey := fmt.Sprintf("%s.pdf", alert.ObjectKeyBase)
@@ -899,12 +938,7 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 		Name:  "Tailored_Resume_" + alert.CompanyName + ".pdf",
 		Bytes: resumeFilePDFBytes,
 	})
-	doc.Caption = "New role from " + alert.CompanyName
-	if alert.MatchLevel.Valid {
-		doc.Caption += "\n" + alert.MatchLevel.String
-	} else {
-		doc.Caption += "\nMatch unavailable"
-	}
+	doc.Caption = alert.caption()
 	doc.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonURL("Apply", alert.JobPostingURL),
