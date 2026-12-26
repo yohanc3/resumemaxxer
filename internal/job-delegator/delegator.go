@@ -273,7 +273,7 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 		activeIDs = append(activeIDs, q.ID)
 
 		// Skip before allocating a worker or spending tokens on a tailored resume.
-		if q.F1Mode == "only" && q.F1Acceptance != "accepted" {
+		if !slices.Contains(q.Preferences, q.Category) || (q.F1Mode == "only" && q.F1Acceptance != "accepted") {
 			_, err := j.db.ExecContext(ctx, `
 				UPDATE resume_generation_queue
 				SET status = 'skipped'

@@ -7,10 +7,17 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/lib/pq"
 )
+
+const preferencePrompt = `Choose one or more job categories, then pick one alert option.
+
+All jobs — Get every posting in your categories.
+Highlight F-1 — Get every posting, with a ⭐ when the employer explicitly welcomes F-1 applicants.
+F-1 only — Get starred postings only. Jobs with no F-1 information are skipped.`
 
 var categories = []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quant"}
 
@@ -41,18 +48,23 @@ func (p *preferences) selectOption(action string) bool {
 	return true
 }
 
-func (p preferences) keyboard(subscriberID string) tgbotapi.InlineKeyboardMarkup {
+func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 	button := func(label, action string, selected bool) tgbotapi.InlineKeyboardButton {
 		if selected {
 			label = "✅ " + label
 		}
-		return tgbotapi.NewInlineKeyboardButtonData(label, subscriberID+":"+action)
+		return tgbotapi.NewInlineKeyboardButtonData(label, prefix+":"+action)
 	}
 
 	var buttons []tgbotapi.InlineKeyboardButton
 	for _, category := range categories {
 		selected := slices.Contains(p.Categories, category)
 		buttons = append(buttons, button(category, category, selected))
+	}
+
+	controls := tgbotapi.NewInlineKeyboardRow(button("Save preferences", "Submit", false))
+	if prefix == "settings" {
+		controls = append(controls, button("Cancel", "cancel", false))
 	}
 
 	return tgbotapi.NewInlineKeyboardMarkup(
@@ -63,7 +75,7 @@ func (p preferences) keyboard(subscriberID string) tgbotapi.InlineKeyboardMarkup
 			button("Highlight F-1", "highlight", p.F1Mode == "highlight"),
 			button("F-1 only", "only", p.F1Mode == "only"),
 		),
-		tgbotapi.NewInlineKeyboardRow(button("Save preferences", "Submit", false)),
+		controls,
 	)
 }
 
@@ -76,11 +88,7 @@ func (t *TelegramHandler) sendUserPreferencesMessage(ctx context.Context, s *Sig
 		return err
 	}
 
-	message := tgbotapi.NewMessage(s.chatID, `Choose one or more job categories, then pick one alert option.
-
-All jobs — Get every posting in your categories.
-Highlight F-1 — Get every posting, with a ⭐ when the employer explicitly welcomes F-1 applicants.
-F-1 only — Get starred postings only. Jobs with no F-1 information are skipped.`)
+	message := tgbotapi.NewMessage(s.chatID, preferencePrompt)
 	message.ReplyMarkup = p.keyboard(s.subscriberID)
 	if _, err := t.bot.Send(message); err != nil {
 		return err
@@ -94,7 +102,7 @@ F-1 only — Get starred postings only. Jobs with no F-1 information are skipped
 }
 
 func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) error {
-	if cb == nil || cb.Message == nil || cb.Message.Chat == nil || cb.From == nil {
+	if cb == nil {
 		return nil
 	}
 
@@ -103,10 +111,28 @@ func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb 
 		return err
 	}
 
+	if cb.Message == nil || cb.Message.Chat == nil || !cb.Message.Chat.IsPrivate() || cb.From == nil {
+		return answer("Open /settings in our private chat.")
+	}
+
 	chatID := cb.Message.Chat.ID
-	id, action, ok := strings.Cut(cb.Data, ":")
+	prefix, action, ok := strings.Cut(cb.Data, ":")
 	if !ok || cb.From.ID != chatID {
 		return answer("Invalid selection.")
+	}
+
+	id := prefix
+	draft := t.settings[chatID]
+	if id == "settings" || id == "signup" {
+		if draft == nil || draft.prefix != prefix || draft.messageID != cb.Message.MessageID || time.Now().After(draft.expires) {
+			return answer("Open /settings again.")
+		}
+		if prefix == "settings" {
+			return t.editSettings(ctx, chatID, draft, action, answer)
+		}
+		id = draft.subscriberID
+	} else if draft != nil && draft.subscriberID == id {
+		return answer("Use the latest /settings message.")
 	}
 
 	p, err := t.updateSignupPreferences(ctx, id, chatID, action)
@@ -117,6 +143,7 @@ func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb 
 		return answer("This signup is no longer active.")
 	}
 	if err != nil {
+		_ = answer("Could not update preferences. Try again.")
 		return err
 	}
 
@@ -129,9 +156,10 @@ func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb 
 	}
 
 	if action == "Submit" {
+		delete(t.settings, chatID)
 		_, err = t.bot.Request(tgbotapi.NewDeleteMessage(chatID, cb.Message.MessageID))
 	} else {
-		_, err = t.bot.Request(tgbotapi.NewEditMessageReplyMarkup(chatID, cb.Message.MessageID, p.keyboard(id)))
+		_, err = t.bot.Request(tgbotapi.NewEditMessageReplyMarkup(chatID, cb.Message.MessageID, p.keyboard(prefix)))
 	}
 	return err
 }
