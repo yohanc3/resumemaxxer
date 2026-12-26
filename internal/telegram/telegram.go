@@ -37,7 +37,7 @@ type TelegramHandler struct {
 }
 
 type SignupQueueJob struct {
-	id					string
+	id                  string
 	subscriberID        string
 	chatID              int64
 	telegramDocumentURL string
@@ -69,6 +69,9 @@ func NewTelegramHandler(
 func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.UpdatesChannel) error {
 
 	ctx, cancel := context.WithCancel(ctx)
+	var alerts sync.WaitGroup
+	alerts.Go(func() { t.pollAlerts(ctx) })
+	defer alerts.Wait()
 	defer cancel()
 
 	workerChan := make(chan error, 1)
@@ -78,9 +81,6 @@ func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.Updat
 			workerChan <- err
 		}
 	}()
-
-	ticker := time.NewTicker(time.Second * 5)
-	defer ticker.Stop()
 
 	for {
 		select {
@@ -94,18 +94,11 @@ func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.Updat
 
 			switch {
 
-			// handle case where user is choosing job alert categories preferences
+			// Process taps in order so Save cannot overtake the last selection.
 			case update.CallbackQuery != nil:
-				go func() {
-					err := t.handleUserPreferencesCallback(ctx, update.CallbackQuery)
-					if err != nil {
-						slog.ErrorContext(
-							ctx,
-							"error when handling user preferences callback",
-							slog.String("error", err.Error()),
-						)
-					}
-				}()
+				if err := t.handleUserPreferencesCallback(ctx, update.CallbackQuery); err != nil {
+					slog.ErrorContext(ctx, "error handling preferences", "error", err)
+				}
 
 			// handle case where user is starting signup process
 			case update.Message != nil:
@@ -121,18 +114,6 @@ func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.Updat
 				}()
 
 			}
-
-		case <-ticker.C:
-			go func() {
-				err := t.handleAlerts(ctx)
-				if err != nil {
-					slog.ErrorContext(
-						ctx,
-						"error when handling alerts",
-						slog.String("error", err.Error()),
-					)
-				}
-			}()
 
 		case workerChanError := <-workerChan:
 			close(workerChan)
@@ -345,21 +326,21 @@ func (t *TelegramHandler) getSignupQueueJobs(ctx context.Context) ([]*SignupQueu
 
 	// If the remaining worker size is 0, the poller can't distribute more work to workers
 	// through channel (full), and workers can't return on completion by pushing to completion channel (full)
-	// resulting in deadlock	
+	// resulting in deadlock
 	if remainingWorkerSize == 0 {
 		return nil, nil
 	}
 
 	rows, err := t.db.QueryContext(ctx, `
-			SELECT q.id, q.subscriber_id, q.status, q.telegram_document_url, 
+			SELECT q.id, q.subscriber_id, q.status, q.telegram_document_url,
 				   s.chat_id, COALESCE(r.object_key, ''), COALESCE(r.filename, '')
-			FROM subscription_queue as q 
+			FROM subscription_queue as q
 			LEFT JOIN resumes AS r ON r.subscriber_id = q.subscriber_id
 			JOIN subscribers AS s ON s.id = q.subscriber_id
 				WHERE q.status IN ('archive', 'parse_resume_text','send_preferences_request', 'notify_user')
 				AND NOT (q.id = ANY (COALESCE($1::uuid[], '{}'::uuid[])))
 			FOR UPDATE of q SKIP LOCKED
-			LIMIT $2 
+			LIMIT $2
 	`, pq.Array(slices.Collect(maps.Keys(t.currentSignupQueueJobs))), remainingWorkerSize)
 
 	if err != nil {
@@ -584,163 +565,6 @@ func (t *TelegramHandler) parseResume(ctx context.Context, s *SignupQueueJob) er
 	return nil
 }
 
-func (t *TelegramHandler) sendUserPreferencesMessage(ctx context.Context, s *SignupQueueJob) error {
-	var preferencesJSON []byte
-
-	err := t.db.QueryRowContext(ctx, `
-		SELECT to_json(preferences) FROM subscribers WHERE id = $1
-	`, s.subscriberID).Scan(&preferencesJSON)
-
-	if err != nil {
-		return err
-	}
-
-	var preferences []string
-	if err := json.Unmarshal(preferencesJSON, &preferences); err != nil {
-		return err
-	}
-
-	var buttons []tgbotapi.InlineKeyboardButton
-	for _, category := range []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quant"} {
-		mark := "❌"
-		if slices.Contains(preferences, category) {
-			mark = "✅"
-		}
-
-		buttons = append(
-			buttons,
-			tgbotapi.NewInlineKeyboardButtonData(mark+" "+category, s.subscriberID+":"+category),
-		)
-	}
-
-	message := tgbotapi.NewMessage(
-		s.chatID,
-		"What jobs are you interested in? You can select multiple categories.",
-	)
-	message.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(buttons[:3]...),
-		tgbotapi.NewInlineKeyboardRow(buttons[3:]...),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("❌ Submit", s.subscriberID+":Submit"),
-		),
-	)
-	_, err = t.bot.Send(message)
-	if err != nil {
-		return err
-	}
-
-	_, err = t.db.ExecContext(ctx, `
-		UPDATE subscription_queue
-		SET claim_token = NULL, claim_until = NULL
-		WHERE subscriber_id = $1
-		`, s.subscriberID,
-	)
-
-	return err
-}
-
-func (t *TelegramHandler) handleUserPreferencesCallback(
-	ctx context.Context,
-	cb *tgbotapi.CallbackQuery,
-) (err error) {
-	if cb == nil || cb.Message == nil || cb.Message.Chat == nil {
-		return nil
-	}
-
-	subscriberID, preference, ok := strings.Cut(cb.Data, ":")
-	if !ok {
-		return fmt.Errorf(
-			"error when cutting callback data (expected subscriberID:preference) got: %q", cb.Data,
-		)
-	}
-
-	if preference == "Submit" {
-
-		_, err = t.bot.Request(tgbotapi.NewCallback(cb.ID, ""))
-		if err != nil {
-			return err
-		}
-
-		_, err = t.bot.Request(tgbotapi.NewDeleteMessage(cb.Message.Chat.ID, cb.Message.MessageID))
-		if err != nil {
-			return err
-		}
-
-		_, err = t.db.ExecContext(ctx, `
-		  UPDATE subscription_queue
-		  SET status = 'notify_user', queued_at = NOW()
-		  WHERE subscriber_id = $1
-			AND status = 'awaiting_preferences'
-  	    `, subscriberID)
-
-		if err != nil {
-			return err
-		}
-
-		return nil
-	}
-
-	row := t.db.QueryRowContext(ctx, `
-		UPDATE subscribers
-		SET preferences =  CASE
-		WHEN $1 = ANY(preferences) THEN array_remove(preferences, $1)
-		ELSE array_append(preferences, $1)
-		END
-		WHERE id = $2
-		RETURNING subscribers.preferences
-		`,
-		preference, subscriberID,
-	)
-
-	var updatedPreferences []string
-
-	err = row.Scan(pq.Array(&updatedPreferences))
-	if err != nil {
-		return err
-	}
-
-	if err = row.Err(); err != nil {
-		return err
-	}
-
-	_, err = t.bot.Request(tgbotapi.NewCallback(cb.ID, ""))
-	if err != nil {
-		return err
-	}
-
-	var buttons []tgbotapi.InlineKeyboardButton
-	for _, category := range []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quant"} {
-		mark := "❌"
-		if slices.Contains(updatedPreferences, category) {
-			mark = "✅"
-		}
-		buttons = append(
-			buttons,
-			tgbotapi.NewInlineKeyboardButtonData(mark+" "+category, subscriberID+":"+category),
-		)
-	}
-
-	keyboard := tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(buttons[:3]...),
-		tgbotapi.NewInlineKeyboardRow(buttons[3:]...),
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("❌ Submit", subscriberID+":Submit"),
-		),
-	)
-
-	_, err = t.bot.Request(tgbotapi.NewEditMessageReplyMarkup(
-		cb.Message.Chat.ID,
-		cb.Message.MessageID,
-		keyboard,
-	))
-
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
 func (t *TelegramHandler) notifyUser(ctx context.Context, s *SignupQueueJob) error {
 
 	_, err := t.bot.Send(
@@ -788,7 +612,7 @@ func (t *TelegramHandler) checkpoint(ctx context.Context, s *SignupQueueJob) err
 
 	_, err := t.db.ExecContext(
 		ctx,
-		`UPDATE subscription_queue 
+		`UPDATE subscription_queue
 			SET status = $1 WHERE subscriber_id = $2
 		`,
 		s.status,
@@ -812,6 +636,24 @@ type Alert struct {
 	Role          string
 	Category      string
 	JobType       string
+	F1Mode        string
+	F1Acceptance  string
+}
+
+func (t *TelegramHandler) pollAlerts(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := t.handleAlerts(ctx); err != nil {
+				slog.ErrorContext(ctx, "error handling alerts", "error", err)
+			}
+		}
+	}
 }
 
 func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
@@ -821,11 +663,12 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 	rows, err := t.db.QueryContext(
 		ctx,
 		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level,
-		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''), COALESCE(j.job_type, '')
+		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''), COALESCE(j.job_type, ''),
+		        s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
 		 FROM resume_generation_queue AS r
 		 JOIN job_postings AS j ON j.id = r.job_posting_id
-		 JOIN tailored_resumes AS t 
-			ON t.job_posting_id = r.job_posting_id 
+		 JOIN tailored_resumes AS t
+			ON t.job_posting_id = r.job_posting_id
 		  	AND t.subscriber_id = r.subscriber_id
 		 JOIN subscribers AS s
 			ON s.id = r.subscriber_id
@@ -836,6 +679,8 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	defer rows.Close()
 
 	for rows.Next() {
 		var alert Alert
@@ -851,6 +696,8 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.Role,
 			&alert.Category,
 			&alert.JobType,
+			&alert.F1Mode,
+			&alert.F1Acceptance,
 		)
 
 		if err != nil {
@@ -865,10 +712,10 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 		return err
 	}
 
-	defer rows.Close()
-
+	// Finish this batch before another poll can pick up the same deliveries.
+	var batch sync.WaitGroup
 	for _, alert := range alerts {
-		go func() {
+		batch.Go(func() {
 			metrics.AlertActiveWorkers.Inc()
 			defer metrics.AlertActiveWorkers.Dec()
 
@@ -883,8 +730,9 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 					slog.String("error", err.Error()),
 				)
 			}
-		}()
+		})
 	}
+	batch.Wait()
 
 	return nil
 }
@@ -917,10 +765,24 @@ func (a *Alert) caption() string {
 	case "new_grad":
 		details = append(details, "New grad")
 	}
-	return headline + "\n" + strings.Join(details, " · ")
+	caption := headline + "\n" + strings.Join(details, " · ")
+	if a.F1Mode != "all" && a.F1Acceptance == "accepted" {
+		caption += "\n⭐ This posting welcomes F-1 applicants."
+	}
+	return caption
 }
 
 func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
+
+	// The subscriber may have changed their preference since the PDF was generated.
+	if alert.F1Mode == "only" && alert.F1Acceptance != "accepted" {
+		_, err := t.db.ExecContext(ctx, `
+			UPDATE resume_generation_queue
+			SET status = 'skipped'
+			WHERE id = $1 AND status = 'deliver'
+		`, alert.ID)
+		return err
+	}
 
 	objectKey := fmt.Sprintf("%s.pdf", alert.ObjectKeyBase)
 

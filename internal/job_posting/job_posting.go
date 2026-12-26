@@ -24,9 +24,10 @@ type QueueJob struct {
 	JobPostingDescription string
 	Category              string
 	Preferences           []string
+	F1Mode                string
+	F1Acceptance          string
 	SubscriberID          string
 	CompanyName           string
 	Retries               int
 	Status                string
 }
-
