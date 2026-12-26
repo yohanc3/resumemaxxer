@@ -204,7 +204,8 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 				r.id, r.job_posting_id, j.formatted_description, 
 				COALESCE(j.company_name, r.company_name), r.subscriber_id, r.retries, r.status,
 				COALESCE(j.category, ''), s.preferences,
-				s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
+				s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown'),
+				j.source_job_type, COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), s.job_type_preference
 			FROM resume_generation_queue AS r
 			JOIN job_postings j ON j.id = r.job_posting_id
 			JOIN subscribers s ON s.id = r.subscriber_id
@@ -238,6 +239,7 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			pq.Array(&q.Preferences),
 			&q.F1Mode,
 			&q.F1Acceptance,
+			&q.SourceJobType, &q.JobType, &q.PreferredJobType,
 		)
 
 		if err != nil {
@@ -273,7 +275,12 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 		activeIDs = append(activeIDs, q.ID)
 
 		// Skip before allocating a worker or spending tokens on a tailored resume.
-		if !slices.Contains(q.Preferences, q.Category) || (q.F1Mode == "only" && q.F1Acceptance != "accepted") {
+		if q.JobType != q.SourceJobType {
+			slog.WarnContext(ctx, "job type disagrees with feed", "posting", q.JobPostingID, "feed", q.SourceJobType, "model", q.JobType)
+		}
+
+		if q.JobType != q.SourceJobType || q.JobType != q.PreferredJobType ||
+			!slices.Contains(q.Preferences, q.Category) || (q.F1Mode == "only" && q.F1Acceptance != "accepted") {
 			_, err := j.db.ExecContext(ctx, `
 				UPDATE resume_generation_queue
 				SET status = 'skipped'
@@ -527,7 +534,7 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 			ctx,
 			fmt.Sprintf("queue job retried %v times. retrying job...", q.Retries),
 			slog.String("job id", q.ID),
-			)
+		)
 
 		// increment queue job retry counter
 		result, err := j.db.ExecContext(ctx, `

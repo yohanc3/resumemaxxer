@@ -634,19 +634,21 @@ func (t *TelegramHandler) checkpoint(ctx context.Context, s *SignupQueueJob) err
 }
 
 type Alert struct {
-	ID            string
-	CompanyName   string
-	JobPostingURL string
-	ObjectKeyBase string
-	SubscriberID  string
-	ChatID        string
-	MatchLevel    sql.NullString
-	Role          string
-	Category      string
-	JobType       string
-	Preferences   []string
-	F1Mode        string
-	F1Acceptance  string
+	ID               string
+	CompanyName      string
+	JobPostingURL    string
+	ObjectKeyBase    string
+	SubscriberID     string
+	ChatID           string
+	MatchLevel       sql.NullString
+	Role             string
+	Category         string
+	JobType          string
+	SourceJobType    string
+	PreferredJobType string
+	Preferences      []string
+	F1Mode           string
+	F1Acceptance     string
 }
 
 func (t *TelegramHandler) pollAlerts(ctx context.Context) {
@@ -672,7 +674,8 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 	rows, err := t.db.QueryContext(
 		ctx,
 		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level,
-		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''), COALESCE(j.job_type, ''),
+		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''),
+		        COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), j.source_job_type, s.job_type_preference,
 		        s.preferences, s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
 		 FROM resume_generation_queue AS r
 		 JOIN job_postings AS j ON j.id = r.job_posting_id
@@ -705,6 +708,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.Role,
 			&alert.Category,
 			&alert.JobType,
+			&alert.SourceJobType, &alert.PreferredJobType,
 			pq.Array(&alert.Preferences),
 			&alert.F1Mode,
 			&alert.F1Acceptance,
@@ -785,7 +789,8 @@ func (a *Alert) caption() string {
 func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 
 	// The subscriber may have changed their preference since the PDF was generated.
-	if !slices.Contains(alert.Preferences, alert.Category) || (alert.F1Mode == "only" && alert.F1Acceptance != "accepted") {
+	if alert.JobType != alert.SourceJobType || alert.JobType != alert.PreferredJobType ||
+		!slices.Contains(alert.Preferences, alert.Category) || (alert.F1Mode == "only" && alert.F1Acceptance != "accepted") {
 		_, err := t.db.ExecContext(ctx, `
 			UPDATE resume_generation_queue
 			SET status = 'skipped'

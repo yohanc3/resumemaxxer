@@ -13,7 +13,7 @@ import (
 	"github.com/lib/pq"
 )
 
-const preferencePrompt = `Choose one or more job categories, then pick one alert option.
+const preferencePrompt = `Choose one or more job categories, then pick a job type and an alert option.
 
 All jobs — Get every posting in your categories.
 Highlight F-1 — Get every posting, with a ⭐ when the employer explicitly welcomes F-1 applicants.
@@ -24,10 +24,16 @@ var categories = []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quan
 type preferences struct {
 	Categories []string
 	F1Mode     string
+	JobType    string
 }
 
 func (p *preferences) selectOption(action string) bool {
 	switch action {
+	case "internship", "new_grad":
+		if p.JobType == action {
+			return false
+		}
+		p.JobType = action
 	case "all", "highlight", "only":
 		if p.F1Mode == action {
 			return false
@@ -46,6 +52,16 @@ func (p *preferences) selectOption(action string) bool {
 		}
 	}
 	return true
+}
+
+func (p preferences) validationError() string {
+	if len(p.Categories) == 0 {
+		return "Select at least one category."
+	}
+	if p.JobType != "internship" && p.JobType != "new_grad" {
+		return "Choose Internships or New grad."
+	}
+	return ""
 }
 
 func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
@@ -75,6 +91,10 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 			button("Highlight F-1", "highlight", p.F1Mode == "highlight"),
 			button("F-1 only", "only", p.F1Mode == "only"),
 		),
+		tgbotapi.NewInlineKeyboardRow(
+			button("Internships", "internship", p.JobType == "internship"),
+			button("New grad", "new_grad", p.JobType == "new_grad"),
+		),
 		controls,
 	)
 }
@@ -82,8 +102,8 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 func (t *TelegramHandler) sendUserPreferencesMessage(ctx context.Context, s *SignupQueueJob) error {
 	var p preferences
 	err := t.db.QueryRowContext(ctx, `
-		SELECT preferences, f1_alert_mode FROM subscribers WHERE id = $1
-	`, s.subscriberID).Scan(pq.Array(&p.Categories), &p.F1Mode)
+		SELECT preferences, f1_alert_mode, job_type_preference FROM subscribers WHERE id = $1
+	`, s.subscriberID).Scan(pq.Array(&p.Categories), &p.F1Mode, &p.JobType)
 	if err != nil {
 		return err
 	}
@@ -147,8 +167,8 @@ func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb 
 		return err
 	}
 
-	if action == "Submit" && len(p.Categories) == 0 {
-		return answer("Select at least one category.")
+	if action == "Submit" && p.validationError() != "" {
+		return answer(p.validationError())
 	}
 
 	if err := answer(""); err != nil {
@@ -177,12 +197,12 @@ func (t *TelegramHandler) updateSignupPreferences(ctx context.Context, id string
 	// Serialize taps on this signup. Existing keyboards start with the saved categories.
 	var draft []byte
 	err = tx.QueryRowContext(ctx, `
-		SELECT s.preferences, s.f1_alert_mode, q.preferences_draft
+		SELECT s.preferences, s.f1_alert_mode, s.job_type_preference, q.preferences_draft
 		FROM subscription_queue q
 		JOIN subscribers s ON s.id = q.subscriber_id
 		WHERE s.id = $1 AND s.chat_id = $2 AND q.status = 'awaiting_preferences'
 		FOR UPDATE OF q
-	`, id, chatID).Scan(pq.Array(&p.Categories), &p.F1Mode, &draft)
+	`, id, chatID).Scan(pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &draft)
 	if err != nil {
 		return p, err
 	}
@@ -194,7 +214,7 @@ func (t *TelegramHandler) updateSignupPreferences(ctx context.Context, id string
 	}
 
 	if action == "Submit" {
-		if len(p.Categories) == 0 {
+		if p.validationError() != "" {
 			return p, nil
 		}
 		err = saveSignupPreferences(ctx, tx, id, p)
@@ -219,8 +239,8 @@ func (t *TelegramHandler) updateSignupPreferences(ctx context.Context, id string
 // Publish both preferences and advance signup together, before deleting the keyboard.
 func saveSignupPreferences(ctx context.Context, tx *sql.Tx, id string, p preferences) error {
 	_, err := tx.ExecContext(ctx, `
-		UPDATE subscribers SET preferences = $1, f1_alert_mode = $2 WHERE id = $3
-	`, pq.Array(p.Categories), p.F1Mode, id)
+		UPDATE subscribers SET preferences = $1, f1_alert_mode = $2, job_type_preference = $3 WHERE id = $4
+	`, pq.Array(p.Categories), p.F1Mode, p.JobType, id)
 	if err != nil {
 		return err
 	}

@@ -5,13 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -22,15 +18,16 @@ import (
 type Observer struct {
 	interval time.Duration
 	url      string
+	jobType  string
 	db       *sql.DB
 	seen     map[string]bool
 }
 
-func NewObserver(interval time.Duration, url string, db *sql.DB) *Observer {
-	return &Observer{interval: interval, url: url, db: db}
+func NewObserver(interval time.Duration, url, jobType string, db *sql.DB) *Observer {
+	return &Observer{interval: interval, url: url, jobType: jobType, db: db}
 }
 
-func (o *Observer) Watch(ctx context.Context) error {
+func (o *Observer) Watch(ctx context.Context) {
 
 	ticker := time.NewTicker(o.interval)
 	defer ticker.Stop()
@@ -38,11 +35,11 @@ func (o *Observer) Watch(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return
 
 		case <-ticker.C:
 			if err := o.fetchAndUpdateListings(ctx); err != nil {
-				slog.Log(ctx, slog.LevelError, "error when fetching or processed listings.",
+				slog.Log(ctx, slog.LevelError, "could not process listings", "feed", o.jobType,
 					slog.String("error", err.Error()),
 				)
 			} else {
@@ -81,11 +78,19 @@ func (o *Observer) recentListings(listings []*jobposting.Listing, now time.Time)
 	recent := make(map[string]bool)
 	var pending []*jobposting.Listing
 	for _, listing := range listings {
-		if listing.DatePosted <= cutoff || recent[listing.ID] {
+		if !listing.Active || !listing.IsVisible || listing.DatePosted <= cutoff || recent[listing.ID] {
 			continue
 		}
 		recent[listing.ID] = true
 		if !o.seen[listing.ID] {
+			switch listing.Category {
+			case "Software Engineering":
+				listing.Category = "Software"
+			case "Data Science, AI & Machine Learning":
+				listing.Category = "AI/ML/Data"
+			case "Product Management":
+				listing.Category = "Product"
+			}
 			pending = append(pending, listing)
 		}
 	}
@@ -112,141 +117,72 @@ func (o *Observer) fetchListings(ctx context.Context) ([]*jobposting.Listing, er
 	}
 
 	defer res.Body.Close()
-
-	// Parse all listings and return them
-	var listings []*jobposting.Listing
-
-	bytes, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error when decoding response body. %w", err)
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch listings: %s", res.Status)
 	}
 
-	if err := json.Unmarshal(bytes, &listings); err != nil {
-		os.WriteFile("../../errored_listings.txt", bytes, 0644)
-		slog.Log(ctx,
-			slog.LevelError,
-			"error when decoding listings.json into listings object",
-			slog.String("error", err.Error()),
-			slog.String("tracing help", "listings can be found at errored_listings.txt"),
-		)
-		return nil, fmt.Errorf("error when decoding listings.json into listings object. %w", err)
+	var listings []*jobposting.Listing
+	if err := json.NewDecoder(res.Body).Decode(&listings); err != nil {
+		return nil, fmt.Errorf("decode listings: %w", err)
 	}
 
 	return listings, nil
 }
 
-// Pushes listings into job queue and into listings table
 func (o *Observer) processListings(ctx context.Context, listings []*jobposting.Listing) error {
+	tx, err := o.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 
-	if len(listings) == 0 {
-		slog.InfoContext(ctx, "Skipping process listings, no new listings...")
-		return nil
+	// Serialize just the writes from the two feeds. The same URL can have different IDs,
+	// so both observers must not pass the URL check before either one commits.
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('observer.listings'))"); err != nil {
+		return err
 	}
 
-	// Slightly adapted from - https://stackoverflow.com/a/48070387
-
-	// Holds list of values placeholders ($1, $2, $3 ...). 15 values per row.
-	valueStrings := make([]string, 0, len(listings))
-
-	// Holds list of arguments to be inserted in placeholders. 15 values per row.
-	valueArgs := make([]interface{}, 0, len(listings)*15)
-
-	i := 0
+	var discovered int64
 	for _, listing := range listings {
-
-		// For each listing, store a new set of value placeholders
-		// It allocates placeholder numbers based on the listing number
-		// i.e., first iteration adds placeholders 1-15, second iteration 16-30, etc,
-		// so that the appended arguments match the correct listing
-		valueStrings = append(valueStrings, fmt.Sprintf(`
-		($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d)
-		`, i*15+1, i*15+2, i*15+3, i*15+4, i*15+5, i*15+6, i*15+7, i*15+8, i*15+9, i*15+10, i*15+11, i*15+12, i*15+13, i*15+14, i*15+15))
-
-		// For each listing, store its 15 args. Add them in the same order than expected
-		// in the sql statement.
-		valueArgs = append(valueArgs, listing.ID)
-		valueArgs = append(valueArgs, listing.Source)
-		valueArgs = append(valueArgs, listing.Category)
-		valueArgs = append(valueArgs, listing.CompanyName)
-		valueArgs = append(valueArgs, listing.Title)
-		valueArgs = append(valueArgs, listing.Active)
-		valueArgs = append(valueArgs, pq.Array(listing.Terms))
-		valueArgs = append(valueArgs, time.Unix(listing.DateUpdated, 0).UTC())
-		valueArgs = append(valueArgs, time.Unix(listing.DatePosted, 0).UTC())
-		valueArgs = append(valueArgs, listing.URL)
-		valueArgs = append(valueArgs, pq.Array(listing.Locations))
-		valueArgs = append(valueArgs, listing.CompanyURL)
-		valueArgs = append(valueArgs, listing.IsVisible)
-		valueArgs = append(valueArgs, listing.Sponsorship)
-		valueArgs = append(valueArgs, pq.Array(listing.Degrees))
-		i++
-	}
-
-	// Upserts into job_postings table, inserts into the resume generation queue,
-	// and it also inserts into the job description queue for separate worker
-	// (aka job_description_fetcher) to fetch the job description
-	stmt := fmt.Sprintf(`
-		WITH upserted_resources AS ( 
-			INSERT INTO job_postings (id, source, category, company_name, title,
-			active, terms, date_updated, date_posted, url, locations, company_url,
-			is_visible, sponsorship, degrees)
-			VALUES %s
-
-			ON CONFLICT (id) 
-			DO UPDATE SET
-				source = EXCLUDED.source,
-				category = EXCLUDED.category,
-				company_name = EXCLUDED.company_name,
-				title = EXCLUDED.title,
-				active = EXCLUDED.active,
-				terms = EXCLUDED.terms,
-				date_updated = EXCLUDED.date_updated,
-				date_posted = EXCLUDED.date_posted,
-				url = EXCLUDED.url,
-				locations = EXCLUDED.locations,
-				company_url = EXCLUDED.company_url,
-				is_visible = EXCLUDED.is_visible,
-				sponsorship = EXCLUDED.sponsorship,
-				degrees = EXCLUDED.degrees
-			
-			WHERE job_postings.active IS NOT FALSE 
-			OR job_postings.date_updated IS DISTINCT FROM EXCLUDED.date_updated
-			RETURNING id, category, url, company_name 
-		),
-
-		inserted_jobs AS (
-			INSERT INTO resume_generation_queue (
-				job_posting_id, job_posting_url, company_name, subscriber_id 
+		// Only a newly discovered posting creates queue rows. Restarting the observer
+		// after a preference change must not replay listings from the last two hours.
+		result, err := tx.ExecContext(ctx, `
+			WITH added AS (
+				INSERT INTO job_postings (
+					id, source, category, company_name, title, active, terms, date_updated,
+					date_posted, url, locations, company_url, is_visible, sponsorship, degrees, source_job_type
+				)
+				SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+				WHERE NOT EXISTS (SELECT 1 FROM job_postings WHERE url = $10 AND url <> '')
+				ON CONFLICT (id) DO NOTHING
+				RETURNING id, url, company_name, category, source_job_type
+			), queued AS (
+				INSERT INTO resume_generation_queue (job_posting_id, job_posting_url, company_name, subscriber_id)
+				SELECT j.id, j.url, j.company_name, s.id
+				FROM added j JOIN subscribers s ON j.category = ANY(s.preferences)
+					AND j.source_job_type = s.job_type_preference
+				ON CONFLICT (subscriber_id, job_posting_id) DO NOTHING
 			)
-			SELECT j.id, j.url, j.company_name, s.id
-			FROM upserted_resources AS j
-			JOIN subscribers AS s ON j.category = ANY(s.preferences) 
-			ON CONFLICT (subscriber_id, job_posting_id)
-			DO NOTHING
-		)
-
-		INSERT INTO job_description_fetch_queue (job_posting_id, status)
-		SELECT id, 'enqueued'
-		FROM upserted_resources 
-		ON CONFLICT (job_posting_id) DO NOTHING;
-		`, strings.Join(valueStrings, ","))
-
-	// RowsAffected counts only new description queue entries. Repeated postings
-	// hit ON CONFLICT DO NOTHING, regardless of how many subscribers match.
-	result, err := o.db.ExecContext(ctx, stmt, valueArgs...)
-	if err != nil {
-		// Error out for now. Should notify dev later.
-		return fmt.Errorf("error when inserting batch of jobs. %w", err)
+			INSERT INTO job_description_fetch_queue (job_posting_id, status)
+			SELECT id, 'enqueued' FROM added
+		`, listing.ID, listing.Source, listing.Category, listing.CompanyName, listing.Title,
+			listing.Active, pq.Array(listing.Terms), time.Unix(listing.DateUpdated, 0).UTC(),
+			time.Unix(listing.DatePosted, 0).UTC(), listing.URL, pq.Array(listing.Locations),
+			listing.CompanyURL, listing.IsVisible, listing.Sponsorship, pq.Array(listing.Degrees), o.jobType)
+		if err != nil {
+			return fmt.Errorf("insert listing %s: %w", listing.ID, err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		discovered += n
 	}
 
-	discovered, err := result.RowsAffected()
-	if err != nil {
-		slog.ErrorContext(ctx, "could not count new postings", "error", err)
-	} else {
-		metrics.JobsDiscoveredTotal.Add(float64(discovered))
+	if err := tx.Commit(); err != nil {
+		return err
 	}
-
-	slog.InfoContext(ctx, "observer batch processed.", slog.String("listings fetched", strconv.Itoa(len(listings))))
+	metrics.JobsDiscoveredTotal.Add(float64(discovered))
+	slog.InfoContext(ctx, "observer batch processed", "feed", o.jobType, "new postings", discovered)
 	return nil
-
 }

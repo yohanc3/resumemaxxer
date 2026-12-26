@@ -104,6 +104,11 @@ func TestSettings(t *testing.T) {
 	}
 	selectAction("Hardware")
 	selectAction("only")
+	selectAction("new_grad")
+	selectAction("both")
+	if h.settings[42].choices.JobType != "new_grad" {
+		t.Fatal("invalid job type accepted")
+	}
 	exec("ALTER TABLE subscribers ADD CONSTRAINT fail_save CHECK (f1_alert_mode <> 'only')")
 	if tap("settings:Submit") == nil || h.settings[42] == nil {
 		t.Fatal("lost draft on failed save")
@@ -118,10 +123,11 @@ func TestSettings(t *testing.T) {
 	open()
 	msg.MessageID = h.settings[42].messageID
 	selectAction("Quant")
+	selectAction("internship")
 	selectAction("cancel")
 	open()
 	p := h.settings[42].choices
-	if !slices.Equal(p.Categories, []string{"Hardware"}) || p.F1Mode != "only" {
+	if !slices.Equal(p.Categories, []string{"Hardware"}) || p.F1Mode != "only" || p.JobType != "new_grad" {
 		t.Fatal(p)
 	}
 	msg.MessageID = h.settings[42].messageID
