@@ -13,11 +13,18 @@ import (
 	"github.com/lib/pq"
 )
 
-const preferencePrompt = `Choose one or more job categories, then pick a job type and an alert option.
+const preferencePrompt = `⚙️ Customize your alerts
 
-All jobs — Get every posting in your categories.
-Highlight F-1 — Get every posting, with a ⭐ when the employer explicitly welcomes F-1 applicants.
-F-1 only — Get starred postings only. Jobs with no F-1 information are skipped.`
+Pick one or more categories and one option in each other section. Tap a heading for help.
+
+⭐ Highlight marks jobs that explicitly welcome F-1 applicants. F-1 only hides all other jobs.`
+
+var sectionHelp = map[string]string{
+	"categories": "Choose as many categories as you like. Tap a selected category to remove it.",
+	"type":       "Choose either internships or new grad positions.",
+	"f1":         "All jobs ignores F-1 status. Highlight adds a star. F-1 only shows jobs that explicitly welcome F-1 applicants.",
+	"match":      "Choose the lowest match you want to receive. Fair+ includes Fair, Good and Strong.",
+}
 
 // Ordered from the lowest selectable minimum to the highest.
 var matchLevels = []string{"Low match", "Fair match", "Good match", "Strong match"}
@@ -76,34 +83,41 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 		return tgbotapi.NewInlineKeyboardButtonData(label, prefix+":"+action)
 	}
 
-	var buttons []tgbotapi.InlineKeyboardButton
-	for _, category := range categories {
-		selected := slices.Contains(p.Categories, category)
-		buttons = append(buttons, button(category, category, selected))
+	heading := func(title, key string) []tgbotapi.InlineKeyboardButton {
+		return tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("── "+title+" ──", "help:"+key))
 	}
-
-	controls := tgbotapi.NewInlineKeyboardRow(button("Save preferences", "Submit", false))
+	row := tgbotapi.NewInlineKeyboardRow
+	controls := row(button("Save", "Submit", false))
 	if prefix == "settings" {
 		controls = append(controls, button("Cancel", "cancel", false))
 	}
 
-	rows := [][]tgbotapi.InlineKeyboardButton{
-		tgbotapi.NewInlineKeyboardRow(buttons[:3]...),
-		tgbotapi.NewInlineKeyboardRow(buttons[3:]...),
-		tgbotapi.NewInlineKeyboardRow(
-			button("All jobs", "all", p.F1Mode == "all"),
+	rows := [][]tgbotapi.InlineKeyboardButton{heading("Job Categories", "categories")}
+	for pair := range slices.Chunk(categories, 2) {
+		var buttons []tgbotapi.InlineKeyboardButton
+		for _, category := range pair {
+			buttons = append(buttons, button(category, category, slices.Contains(p.Categories, category)))
+		}
+		rows = append(rows, buttons)
+	}
+	rows = append(rows,
+		heading("Job Type", "type"),
+		row(
+			button("Internships", "internship", p.JobType == "internship"),
+			button("New Grad", "new_grad", p.JobType == "new_grad"),
+		),
+		heading("F-1 Alerts", "f1"),
+		row(button("All jobs", "all", p.F1Mode == "all")),
+		row(
 			button("Highlight F-1", "highlight", p.F1Mode == "highlight"),
 			button("F-1 only", "only", p.F1Mode == "only"),
 		),
-		tgbotapi.NewInlineKeyboardRow(
-			button("Internships", "internship", p.JobType == "internship"),
-			button("New grad", "new_grad", p.JobType == "new_grad"),
-		),
-	}
+	)
 	if prefix == "settings" {
-		rows = append(rows, tgbotapi.NewInlineKeyboardRow(
+		rows = append(rows, heading("Minimum Match", "match"), row(
 			button("🟥 Low+", "Low match", p.MinimumMatch == "Low match"),
 			button("🟧 Fair+", "Fair match", p.MinimumMatch == "Fair match"),
+		), row(
 			button("🟨 Good+", "Good match", p.MinimumMatch == "Good match"),
 			button("🟩 Strong", "Strong match", p.MinimumMatch == "Strong match"),
 		))
@@ -151,6 +165,9 @@ func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb 
 	prefix, action, ok := strings.Cut(cb.Data, ":")
 	if !ok || cb.From.ID != chatID {
 		return answer("Invalid selection.")
+	}
+	if prefix == "help" {
+		return answer(sectionHelp[action])
 	}
 
 	id := prefix

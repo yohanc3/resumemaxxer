@@ -44,9 +44,36 @@ func TestPreferencesKeyboard(t *testing.T) {
 	if p.selectOption("only") || p.selectOption("invalid") {
 		t.Fatal("duplicate or invalid mode changed preferences")
 	}
-	row := p.keyboard("subscriber").InlineKeyboard[2]
-	if len(row) != 3 || row[0].Text != "All jobs" || row[1].Text != "Highlight F-1" || row[2].Text != "✅ F-1 only" {
-		t.Fatal(row)
+	for _, prefix := range []string{"subscriber", "signup", "settings"} {
+		var actions []string
+		for _, row := range p.keyboard(prefix).InlineKeyboard {
+			if len(row) == 0 || len(row) > 2 {
+				t.Fatalf("unexpected row width %d", len(row))
+			}
+			for _, b := range row {
+				data := *b.CallbackData
+				if key, ok := strings.CutPrefix(data, "help:"); ok {
+					if len(row) != 1 || sectionHelp[key] == "" {
+						t.Fatal("invalid heading", data)
+					}
+				} else if !strings.HasPrefix(data, prefix+":") {
+					t.Fatal("wrong callback", data)
+				}
+				actions = append(actions, strings.TrimPrefix(data, prefix+":"))
+				if data == prefix+":only" && b.Text != "✅ F-1 only" {
+					t.Fatal(b.Text)
+				}
+			}
+		}
+		want := []string{"help:categories", "Software", "AI/ML/Data", "Product", "Hardware", "Quant", "help:type", "internship", "new_grad", "help:f1", "all", "highlight", "only"}
+		if prefix == "settings" {
+			want = append(want, "help:match", "Low match", "Fair match", "Good match", "Strong match", "Submit", "cancel")
+		} else {
+			want = append(want, "Submit")
+		}
+		if !slices.Equal(actions, want) {
+			t.Fatal(prefix, actions)
+		}
 	}
 }
 
