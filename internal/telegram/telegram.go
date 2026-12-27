@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -641,6 +642,7 @@ type Alert struct {
 	SubscriberID     string
 	ChatID           string
 	MatchLevel       sql.NullString
+	MinimumMatch     string
 	Role             string
 	Category         string
 	JobType          string
@@ -671,9 +673,10 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 	var alerts []*Alert
 
+	// Read current subscriber filters alongside each PDF so settings changes apply to pending deliveries.
 	rows, err := t.db.QueryContext(
 		ctx,
-		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level,
+		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level, s.minimum_match,
 		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''),
 		        COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), j.source_job_type, s.job_type_preference,
 		        s.preferences, s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
@@ -705,6 +708,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.ObjectKeyBase,
 			&alert.ChatID,
 			&alert.MatchLevel,
+			&alert.MinimumMatch,
 			&alert.Role,
 			&alert.Category,
 			&alert.JobType,
@@ -760,36 +764,64 @@ func (a *Alert) caption() string {
 		}
 		return string(text)
 	}
-	headline := "New job dropped at " + field(a.CompanyName)
+	var lines []string
 	if role := field(a.Role); role != "" {
-		headline += " for the role " + role
+		lines = append(lines, "- "+role)
 	}
-
-	match := "Match unavailable"
-	if a.MatchLevel.Valid {
-		match = a.MatchLevel.String
-	}
-	details := []string{match}
 	if category := field(a.Category); category != "" {
-		details = append(details, category)
+		lines = append(lines, "- "+category)
 	}
 	switch a.JobType {
 	case "internship":
-		details = append(details, "Internship")
+		lines = append(lines, "- Internship")
 	case "new_grad":
-		details = append(details, "New grad")
+		lines = append(lines, "- New Grad")
 	}
-	caption := headline + "\n" + strings.Join(details, " · ")
+	lines = append(lines, a.matchLabel())
+	caption := strings.Join(lines, "\n")
 	if a.F1Mode != "all" && a.F1Acceptance == "accepted" {
 		caption += "\n⭐ This posting welcomes F-1 applicants."
 	}
 	return caption
 }
 
+func (a *Alert) matchLabel() string {
+	switch a.MatchLevel.String {
+	case "Fair match":
+		return "🟥 Fair Match"
+	case "Good match":
+		return "🟨 Good Match"
+	case "Strong match":
+		return "🟩 Strong Match"
+	default:
+		return "Match unavailable"
+	}
+}
+
+// Telegram may use the PDF filename instead of the caption in push previews.
+func (a *Alert) filename() string {
+	name := strings.TrimSpace(a.Role + " at " + a.CompanyName)
+	if a.Role == "" {
+		name = a.CompanyName
+	}
+	name = strings.Join(strings.Fields(name), " ")
+	name = strings.NewReplacer("/", "-", "\\", "-", "\"", "'").Replace(name)
+	for len(name) > 210 {
+		_, size := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-size]
+	}
+	return name + " - " + a.matchLabel() + ".pdf"
+}
+
+func (a *Alert) meetsMinimumMatch() bool {
+	minimum := slices.Index(matchLevels, a.MinimumMatch)
+	return minimum >= 0 && a.MatchLevel.Valid && slices.Index(matchLevels, a.MatchLevel.String) >= minimum
+}
+
 func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 
 	// The subscriber may have changed their preference since the PDF was generated.
-	if alert.JobType != alert.SourceJobType || alert.JobType != alert.PreferredJobType ||
+	if !alert.meetsMinimumMatch() || alert.JobType != alert.SourceJobType || alert.JobType != alert.PreferredJobType ||
 		!slices.Contains(alert.Preferences, alert.Category) || (alert.F1Mode == "only" && alert.F1Acceptance != "accepted") {
 		_, err := t.db.ExecContext(ctx, `
 			UPDATE resume_generation_queue
@@ -812,7 +844,7 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 	}
 
 	doc := tgbotapi.NewDocument(int64(chatID), tgbotapi.FileBytes{
-		Name:  "Tailored_Resume_" + alert.CompanyName + ".pdf",
+		Name:  alert.filename(),
 		Bytes: resumeFilePDFBytes,
 	})
 	doc.Caption = alert.caption()
