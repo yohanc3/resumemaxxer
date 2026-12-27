@@ -9,9 +9,10 @@ import (
 )
 
 func TestAlertCaption(t *testing.T) {
-	a := Alert{CompanyName: "Interfor", Role: "GIS\nIntern", Category: "AI/ML/Data", JobType: "internship"}
+	a := Alert{Role: "GIS\nIntern", Category: "AI/ML/Data", JobType: "internship"}
 	for level, label := range map[string]string{
-		"Fair match":   "🟥 Fair Match",
+		"Low match":    "🟥 Low Match",
+		"Fair match":   "🟧 Fair Match",
 		"Good match":   "🟨 Good Match",
 		"Strong match": "🟩 Strong Match",
 	} {
@@ -20,9 +21,6 @@ func TestAlertCaption(t *testing.T) {
 		if got := a.caption(); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
-		if got := a.filename(); got != "GIS Intern at Interfor - "+label+".pdf" {
-			t.Fatal(got)
-		}
 	}
 
 	a.Role = strings.Repeat("🚀", 2000)
@@ -30,6 +28,22 @@ func TestAlertCaption(t *testing.T) {
 	if got := a.caption(); len(utf16.Encode([]rune(got))) > 1024 || !strings.Contains(got, "\n- New Grad\n") {
 		t.Fatal(got)
 	}
+}
+
+func TestResumeFilename(t *testing.T) {
+	for _, tc := range []struct{ first, last, want string }{
+		{"Jane", "Doe", "Jane_Doe_Resume.pdf"},
+		{" José ", "de León", "José_de_León_Resume.pdf"},
+		{"Sam", "", "Sam_Resume.pdf"},
+		{"", "", "Resume.pdf"},
+	} {
+		a := Alert{FirstName: tc.first, LastName: tc.last}
+		if got := a.filename(); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+
+	a := Alert{FirstName: strings.Repeat("é", 300)}
 	if name := a.filename(); len(name) > 255 || !utf8.ValidString(name) {
 		t.Fatal(name)
 	}
@@ -37,18 +51,19 @@ func TestAlertCaption(t *testing.T) {
 
 func TestMinimumMatch(t *testing.T) {
 	for _, tc := range []struct {
-		minimum            string
-		fair, good, strong bool
+		minimum                 string
+		low, fair, good, strong bool
 	}{
-		{"Fair match", true, true, true},
-		{"Good match", false, true, true},
-		{"Strong match", false, false, true},
+		{"Low match", true, true, true, true},
+		{"Fair match", false, true, true, true},
+		{"Good match", false, false, true, true},
+		{"Strong match", false, false, false, true},
 	} {
 		a := Alert{MinimumMatch: tc.minimum}
 		if a.meetsMinimumMatch() {
 			t.Error("unscored alert passed")
 		}
-		for level, want := range map[string]bool{"Fair match": tc.fair, "Good match": tc.good, "Strong match": tc.strong} {
+		for level, want := range map[string]bool{"Low match": tc.low, "Fair match": tc.fair, "Good match": tc.good, "Strong match": tc.strong} {
 			a.MatchLevel = sql.NullString{String: level, Valid: true}
 			if a.meetsMinimumMatch() != want {
 				t.Errorf("minimum %s, score %s, want %t", tc.minimum, level, want)

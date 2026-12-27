@@ -32,7 +32,7 @@ type ResumeElements struct {
 }
 
 type TailoredResumeElements struct {
-	MatchLevel string `json:"match_level" jsonschema:"enum=Fair match,enum=Good match,enum=Strong match"`
+	MatchLevel string `json:"match_level" jsonschema:"enum=Low match,enum=Fair match,enum=Good match,enum=Strong match"`
 	Experience []Experience
 	Projects   []Project
 	Skills     map[string][]string

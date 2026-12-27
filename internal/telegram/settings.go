@@ -60,7 +60,7 @@ func (t *TelegramHandler) openSettings(ctx context.Context, msg *tgbotapi.Messag
 
 	prompt := preferencePrompt
 	if draft.prefix == "settings" {
-		prompt += "\n\nMinimum match — Fair+ includes all matches. Good+ includes Good and Strong. Strong sends only Strong matches."
+		prompt += "\n\nMinimum match — Low+ includes all matches. Choose a higher minimum to receive only that level and above."
 	}
 	message := tgbotapi.NewMessage(chatID, prompt)
 	message.ReplyMarkup = p.keyboard(draft.prefix)

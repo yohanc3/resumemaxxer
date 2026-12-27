@@ -105,7 +105,7 @@ func TestSettings(t *testing.T) {
 	selectAction("Hardware")
 	selectAction("only")
 	selectAction("new_grad")
-	if h.settings[42].choices.MinimumMatch != "Fair match" {
+	if h.settings[42].choices.MinimumMatch != "Low match" {
 		t.Fatal("expected all scores enabled by default")
 	}
 	selectAction("Good match")

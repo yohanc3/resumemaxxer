@@ -636,7 +636,8 @@ func (t *TelegramHandler) checkpoint(ctx context.Context, s *SignupQueueJob) err
 
 type Alert struct {
 	ID               string
-	CompanyName      string
+	FirstName        string
+	LastName         string
 	JobPostingURL    string
 	ObjectKeyBase    string
 	SubscriberID     string
@@ -673,10 +674,12 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 	var alerts []*Alert
 
-	// Read current subscriber filters alongside each PDF so settings changes apply to pending deliveries.
+	// Read the latest filters at delivery and use the original resume header for the PDF filename.
+	// A missing header should not prevent delivery.
 	rows, err := t.db.QueryContext(
 		ctx,
-		`SELECT r.id, r.company_name, r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level, s.minimum_match,
+		`SELECT r.id, COALESCE(p.parsed_resume->'Header'->>'FirstName', ''),
+		        COALESCE(p.parsed_resume->'Header'->>'LastName', ''), r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level, s.minimum_match,
 		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''),
 		        COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), j.source_job_type, s.job_type_preference,
 		        s.preferences, s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
@@ -687,6 +690,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 		  	AND t.subscriber_id = r.subscriber_id
 		 JOIN subscribers AS s
 			ON s.id = r.subscriber_id
+		 LEFT JOIN parsed_resumes p ON p.subscriber_id = r.subscriber_id
 		 WHERE r.status = 'deliver' AND j.details_status = 'ready'
 		 LIMIT 10
 		`,
@@ -702,7 +706,8 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 		err := rows.Scan(
 			&alert.ID,
-			&alert.CompanyName,
+			&alert.FirstName,
+			&alert.LastName,
 			&alert.JobPostingURL,
 			&alert.SubscriberID,
 			&alert.ObjectKeyBase,
@@ -787,8 +792,10 @@ func (a *Alert) caption() string {
 
 func (a *Alert) matchLabel() string {
 	switch a.MatchLevel.String {
+	case "Low match":
+		return "🟥 Low Match"
 	case "Fair match":
-		return "🟥 Fair Match"
+		return "🟧 Fair Match"
 	case "Good match":
 		return "🟨 Good Match"
 	case "Strong match":
@@ -798,19 +805,17 @@ func (a *Alert) matchLabel() string {
 	}
 }
 
-// Telegram may use the PDF filename instead of the caption in push previews.
 func (a *Alert) filename() string {
-	name := strings.TrimSpace(a.Role + " at " + a.CompanyName)
-	if a.Role == "" {
-		name = a.CompanyName
+	name := strings.Join(strings.Fields(a.FirstName+" "+a.LastName), "_")
+	if name == "" {
+		return "Resume.pdf"
 	}
-	name = strings.Join(strings.Fields(name), " ")
 	name = strings.NewReplacer("/", "-", "\\", "-", "\"", "'").Replace(name)
 	for len(name) > 210 {
 		_, size := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-size]
 	}
-	return name + " - " + a.matchLabel() + ".pdf"
+	return name + "_Resume.pdf"
 }
 
 func (a *Alert) meetsMinimumMatch() bool {

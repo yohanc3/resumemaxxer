@@ -46,7 +46,8 @@ const RESUME_GENERATION_PROMPT = `
 	For match_level, estimate how closely the candidate's experience and transferable skills fit this
 	role in the selected job category. Use the job requirements and evidence from projects, coursework
 	and work experience. Consider potential even when tools or job titles differ. Choose one label:
-	- Fair match: limited evidence of relevant skills or significant gaps in core requirements.
+	- Low match: little evidence of skills relevant to the core work.
+	- Fair match: some transferable skills, with significant gaps in core requirements.
 	- Good match: most core requirements are supported directly or by related experience.
 	- Strong match: clear evidence of readiness for nearly all core responsibilities.
 	Ignore resume writing quality, keyword repetition, personal identity and the number of categories

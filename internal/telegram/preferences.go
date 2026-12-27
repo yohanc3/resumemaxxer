@@ -20,7 +20,7 @@ Highlight F-1 — Get every posting, with a ⭐ when the employer explicitly wel
 F-1 only — Get starred postings only. Jobs with no F-1 information are skipped.`
 
 // Ordered from the lowest selectable minimum to the highest.
-var matchLevels = []string{"Fair match", "Good match", "Strong match"}
+var matchLevels = []string{"Low match", "Fair match", "Good match", "Strong match"}
 
 var categories = []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quant"}
 
@@ -102,7 +102,8 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 	}
 	if prefix == "settings" {
 		rows = append(rows, tgbotapi.NewInlineKeyboardRow(
-			button("🟥 Fair+", "Fair match", p.MinimumMatch == "Fair match"),
+			button("🟥 Low+", "Low match", p.MinimumMatch == "Low match"),
+			button("🟧 Fair+", "Fair match", p.MinimumMatch == "Fair match"),
 			button("🟨 Good+", "Good match", p.MinimumMatch == "Good match"),
 			button("🟩 Strong", "Strong match", p.MinimumMatch == "Strong match"),
 		))
