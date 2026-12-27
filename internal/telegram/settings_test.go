@@ -105,6 +105,10 @@ func TestSettings(t *testing.T) {
 	selectAction("Hardware")
 	selectAction("only")
 	selectAction("new_grad")
+	if h.settings[42].choices.MinimumMatch != "Fair match" {
+		t.Fatal("expected all scores enabled by default")
+	}
+	selectAction("Good match")
 	selectAction("both")
 	if h.settings[42].choices.JobType != "new_grad" {
 		t.Fatal("invalid job type accepted")
@@ -124,10 +128,11 @@ func TestSettings(t *testing.T) {
 	msg.MessageID = h.settings[42].messageID
 	selectAction("Quant")
 	selectAction("internship")
+	selectAction("Strong match")
 	selectAction("cancel")
 	open()
 	p := h.settings[42].choices
-	if !slices.Equal(p.Categories, []string{"Hardware"}) || p.F1Mode != "only" || p.JobType != "new_grad" {
+	if p.MinimumMatch != "Good match" || !slices.Equal(p.Categories, []string{"Hardware"}) || p.F1Mode != "only" || p.JobType != "new_grad" {
 		t.Fatal(p)
 	}
 	msg.MessageID = h.settings[42].messageID

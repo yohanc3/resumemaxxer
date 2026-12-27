@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -32,11 +33,12 @@ func (t *TelegramHandler) openSettings(ctx context.Context, msg *tgbotapi.Messag
 
 	// Each resume upload creates a subscriber. Open the most recent signup for this chat.
 	err := t.db.QueryRowContext(ctx, `
-		SELECT s.id, q.status, s.preferences, s.f1_alert_mode, s.job_type_preference, q.preferences_draft
+		SELECT s.id, q.status, s.preferences, s.f1_alert_mode, s.job_type_preference,
+		       s.minimum_match, q.preferences_draft
 		FROM subscribers s JOIN subscription_queue q ON q.subscriber_id = s.id
 		WHERE s.chat_id = $1
 		ORDER BY s.created_at DESC LIMIT 1
-	`, chatID).Scan(&draft.subscriberID, &status, pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &pending)
+	`, chatID).Scan(&draft.subscriberID, &status, pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &p.MinimumMatch, &pending)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -56,7 +58,11 @@ func (t *TelegramHandler) openSettings(ctx context.Context, msg *tgbotapi.Messag
 		return err
 	}
 
-	message := tgbotapi.NewMessage(chatID, preferencePrompt)
+	prompt := preferencePrompt
+	if draft.prefix == "settings" {
+		prompt += "\n\nMinimum match — Fair+ includes all matches. Good+ includes Good and Strong. Strong sends only Strong matches."
+	}
+	message := tgbotapi.NewMessage(chatID, prompt)
 	message.ReplyMarkup = p.keyboard(draft.prefix)
 	sent, err := t.bot.Send(message)
 	if err != nil {
@@ -81,18 +87,24 @@ func (t *TelegramHandler) editSettings(ctx context.Context, chatID int64, draft 
 			return answer(problem)
 		}
 
+		// Save all choices together, without touching the signup queue.
 		var savedID string
 		err := t.db.QueryRowContext(ctx, `
-			UPDATE subscribers SET preferences = $1, f1_alert_mode = $2, job_type_preference = $3
-			WHERE id = $4 AND chat_id = $5 RETURNING id
-		`, pq.Array(p.Categories), p.F1Mode, p.JobType, draft.subscriberID, chatID).Scan(&savedID)
+			UPDATE subscribers SET preferences = $1, f1_alert_mode = $2, job_type_preference = $3, minimum_match = $4
+			WHERE id = $5 AND chat_id = $6 RETURNING id
+		`, pq.Array(p.Categories), p.F1Mode, p.JobType, p.MinimumMatch, draft.subscriberID, chatID).Scan(&savedID)
 		if err != nil {
 			_ = answer("Could not save preferences. Try again.")
 			return err
 		}
 		confirmation = "Preferences saved."
 	default:
-		if !p.selectOption(action) {
+		if slices.Contains(matchLevels, action) {
+			if action == p.MinimumMatch {
+				return answer("")
+			}
+			p.MinimumMatch = action
+		} else if !p.selectOption(action) {
 			return answer("")
 		}
 		if err := answer(""); err != nil {

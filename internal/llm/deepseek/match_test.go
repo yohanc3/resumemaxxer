@@ -17,7 +17,7 @@ func TestJobMatch(t *testing.T) {
 		response string
 		want     string
 	}{
-		{`{"match_level":"Limited match"}`, "Limited match"},
+		{`{"match_level":"Limited match"}`, ""},
 		{`{"match_level":"Fair match"}`, "Fair match"},
 		{`{"match_level":"Good match"}`, "Good match"},
 		{`{"match_level":"Strong match"}`, "Strong match"},

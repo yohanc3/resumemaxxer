@@ -19,12 +19,16 @@ All jobs — Get every posting in your categories.
 Highlight F-1 — Get every posting, with a ⭐ when the employer explicitly welcomes F-1 applicants.
 F-1 only — Get starred postings only. Jobs with no F-1 information are skipped.`
 
+// Ordered from the lowest selectable minimum to the highest.
+var matchLevels = []string{"Fair match", "Good match", "Strong match"}
+
 var categories = []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quant"}
 
 type preferences struct {
-	Categories []string
-	F1Mode     string
-	JobType    string
+	Categories   []string
+	F1Mode       string
+	JobType      string
+	MinimumMatch string `json:",omitempty"`
 }
 
 func (p *preferences) selectOption(action string) bool {
@@ -83,7 +87,7 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 		controls = append(controls, button("Cancel", "cancel", false))
 	}
 
-	return tgbotapi.NewInlineKeyboardMarkup(
+	rows := [][]tgbotapi.InlineKeyboardButton{
 		tgbotapi.NewInlineKeyboardRow(buttons[:3]...),
 		tgbotapi.NewInlineKeyboardRow(buttons[3:]...),
 		tgbotapi.NewInlineKeyboardRow(
@@ -95,8 +99,15 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 			button("Internships", "internship", p.JobType == "internship"),
 			button("New grad", "new_grad", p.JobType == "new_grad"),
 		),
-		controls,
-	)
+	}
+	if prefix == "settings" {
+		rows = append(rows, tgbotapi.NewInlineKeyboardRow(
+			button("🟥 Fair+", "Fair match", p.MinimumMatch == "Fair match"),
+			button("🟨 Good+", "Good match", p.MinimumMatch == "Good match"),
+			button("🟩 Strong", "Strong match", p.MinimumMatch == "Strong match"),
+		))
+	}
+	return tgbotapi.NewInlineKeyboardMarkup(append(rows, controls)...)
 }
 
 func (t *TelegramHandler) sendUserPreferencesMessage(ctx context.Context, s *SignupQueueJob) error {

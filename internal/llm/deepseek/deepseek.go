@@ -196,7 +196,7 @@ func (d *DeepseekClient) CreateResumeElements(
 	}
 
 	switch tailoredResumeElements.MatchLevel {
-	case "Limited match", "Fair match", "Good match", "Strong match":
+	case "Fair match", "Good match", "Strong match":
 		return &tailoredResumeElements, nil
 	default:
 		return nil, fmt.Errorf("missing or invalid job match level")
