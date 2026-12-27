@@ -17,7 +17,7 @@ func TestAlertCaption(t *testing.T) {
 		"Strong match": "🟩 Strong Match",
 	} {
 		a.MatchLevel = sql.NullString{String: level, Valid: true}
-		want := "- GIS Intern\n- AI/ML/Data\n- Internship\n" + label
+		want := "- Role: GIS Intern\n- Category: AI/ML/Data\n- Job type: Internship\n" + label
 		if got := a.caption(); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
@@ -25,7 +25,7 @@ func TestAlertCaption(t *testing.T) {
 
 	a.Role = strings.Repeat("🚀", 2000)
 	a.JobType = "new_grad"
-	if got := a.caption(); len(utf16.Encode([]rune(got))) > 1024 || !strings.Contains(got, "\n- New Grad\n") {
+	if got := a.caption(); len(utf16.Encode([]rune(got))) > 1024 || !strings.Contains(got, "\n- Job type: New Grad\n") {
 		t.Fatal(got)
 	}
 }

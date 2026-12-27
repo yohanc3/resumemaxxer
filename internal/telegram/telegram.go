@@ -771,16 +771,16 @@ func (a *Alert) caption() string {
 	}
 	var lines []string
 	if role := field(a.Role); role != "" {
-		lines = append(lines, "- "+role)
+		lines = append(lines, "- Role: "+role)
 	}
 	if category := field(a.Category); category != "" {
-		lines = append(lines, "- "+category)
+		lines = append(lines, "- Category: "+category)
 	}
 	switch a.JobType {
 	case "internship":
-		lines = append(lines, "- Internship")
+		lines = append(lines, "- Job type: Internship")
 	case "new_grad":
-		lines = append(lines, "- New Grad")
+		lines = append(lines, "- Job type: New Grad")
 	}
 	lines = append(lines, a.matchLabel())
 	caption := strings.Join(lines, "\n")
