@@ -26,9 +26,6 @@ var sectionHelp = map[string]string{
 	"match":      "Choose the lowest match you want to receive. Fair+ includes Fair, Good and Strong.",
 }
 
-// Ordered from the lowest selectable minimum to the highest.
-var matchLevels = []string{"Low match", "Fair match", "Good match", "Strong match"}
-
 var categories = []string{"Software", "AI/ML/Data", "Product", "Hardware", "Quant"}
 
 type preferences struct {

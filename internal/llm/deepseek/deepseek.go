@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type DeepseekClient struct {
 	client                                openai.Client
 	llmResumeElementsFormatSchema         map[string]any
 	jobDetailsSchema                      map[string]any
+	resumeContentSchema                   map[string]any
 	llmTailoredResumeElementsFormatSchema map[string]any
 }
 
@@ -39,13 +41,19 @@ func NewDeepseekClient(baseURL string, apiKey string) (*DeepseekClient, error) {
 		)
 	}
 
+	contentSchema, err := llm.GenerateSchema[llm.ResumeContent]()
+	if err != nil {
+		return nil, fmt.Errorf("generate resume content schema: %w", err)
+	}
+
 	jobDetailsSchema, err := llm.GenerateSchema[llm.JobDetails]()
 	if err != nil {
 		return nil, fmt.Errorf("generate job details schema: %w", err)
 	}
 
 	return &DeepseekClient{
-		jobDetailsSchema: jobDetailsSchema,
+		jobDetailsSchema:    jobDetailsSchema,
+		resumeContentSchema: contentSchema,
 		client: openai.NewClient(
 			option.WithAPIKey(apiKey),
 			option.WithBaseURL(baseURL),
@@ -122,6 +130,7 @@ func (d *DeepseekClient) GetJobDetails(ctx context.Context, title, description s
 		return details, fmt.Errorf("decode job details: %w", err)
 	}
 
+	details.Requirements = strings.TrimSpace(details.Requirements)
 	details.Role = strings.Join(strings.Fields(details.Role), " ")
 	if details.Role == "" {
 		details.Role = strings.Join(strings.Fields(title), " ")
@@ -138,12 +147,46 @@ func (d *DeepseekClient) GetJobDetails(ctx context.Context, title, description s
 	return details, nil
 }
 
+func (d *DeepseekClient) ScreenMatch(ctx context.Context, profile, category, requirements string) (string, error) {
+	// Keep the stable profile before the job-specific text for prefix caching.
+	prompt := llm.MATCH_PROMPT +
+		"Return only one digit: 1=Low, 2=Fair, 3=Good, 4=Strong." +
+		"\nCandidate: " + profile +
+		"\nJob category: " + category +
+		"\nRequirements: " + requirements
+
+	resp, err := d.client.Responses.New(ctx, responses.ResponseNewParams{
+		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String(prompt)},
+		Model:           "deepseek-flash",
+		Reasoning:       shared.ReasoningParam{Effort: shared.ReasoningEffortNone},
+		MaxOutputTokens: openai.Int(16),
+	}, option.WithMaxRetries(0))
+	if err != nil {
+		return "", fmt.Errorf("screen job match: %w", err)
+	}
+	recordUsage(resp, metrics.DelegatorLLMTokensTotal, metrics.DelegatorLLMCostUSDTotal)
+
+	score := strings.TrimSpace(resp.OutputText())
+	if len(score) != 1 || score[0] < '1' || score[0] > '4' {
+		return "", fmt.Errorf("invalid screening score")
+	}
+	return llm.MatchLevels[score[0]-'1'], nil
+}
+
 func (d *DeepseekClient) CreateResumeElements(
 	ctx context.Context,
 	originalResumeElements *llm.ResumeElements,
 	jobDescription, category string,
 	preferences []string,
+	matchLevel string,
 ) (*llm.TailoredResumeElements, error) {
+
+	prompt := llm.RESUME_GENERATION_PROMPT
+	schema := d.resumeContentSchema
+	if matchLevel == "" {
+		prompt = llm.MATCH_PROMPT + "Return the label in match_level.\n" + prompt
+		schema = d.llmTailoredResumeElementsFormatSchema
+	}
 
 	resumeText, err := json.Marshal(originalResumeElements)
 	if err != nil {
@@ -153,10 +196,10 @@ func (d *DeepseekClient) CreateResumeElements(
 	resp, err := d.client.Responses.New(ctx, responses.ResponseNewParams{
 		Input: responses.ResponseNewParamsInputUnion{
 			OfString: openai.String(
-				llm.RESUME_GENERATION_PROMPT +
-					"\nJob category: " + category +
-					"\nSelected categories: " + strings.Join(preferences, ", ") +
+				prompt +
 					"\nResume elements: " + string(resumeText) +
+					"\nSelected categories: " + strings.Join(preferences, ", ") +
+					"\nJob category: " + category +
 					"\nJob description: " + jobDescription,
 			),
 		},
@@ -167,14 +210,14 @@ func (d *DeepseekClient) CreateResumeElements(
 				OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
 					Name: "new_resume_bulletpoints_and_skills",
 					Description: openai.String(`
-					Job match level and tailored resume elements:
+					Tailored resume elements:
 						- Experiences (company name, title, start date, end date, location, bulletpoints) 
 						- Projects (project name, role, bulletpoints)
 						- Bulletpoint - used in experiences and projects: (TextSegments) 
 						- TextSegment: - used in bulletpoints to mark individual segments as: 
 						  bold, having a tilde or percentage, and whether the entire segment is an ampersand
 					`),
-					Schema: d.llmTailoredResumeElementsFormatSchema,
+					Schema: schema,
 				},
 			},
 		},
@@ -195,12 +238,13 @@ func (d *DeepseekClient) CreateResumeElements(
 		)
 	}
 
-	switch tailoredResumeElements.MatchLevel {
-	case "Low match", "Fair match", "Good match", "Strong match":
-		return &tailoredResumeElements, nil
-	default:
+	if matchLevel != "" {
+		tailoredResumeElements.MatchLevel = matchLevel
+	}
+	if !slices.Contains(llm.MatchLevels, tailoredResumeElements.MatchLevel) {
 		return nil, fmt.Errorf("missing or invalid job match level")
 	}
+	return &tailoredResumeElements, nil
 }
 
 func (d *DeepseekClient) GetResumeElements(

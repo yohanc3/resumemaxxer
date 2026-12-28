@@ -22,6 +22,9 @@ type QueueJob struct {
 	ID                    string
 	JobPostingID          string
 	JobPostingDescription string
+	Requirements          string
+	MinimumMatch          string
+	MatchLevel            string
 	Category              string
 	Preferences           []string
 	JobType               string
