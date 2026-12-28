@@ -31,13 +31,15 @@ func main() {
 	}
 	defer db.Close()
 
+	const pollInterval = 30 * time.Second
+
 	internships := observer.NewObserver(
-		time.Second*3,
+		pollInterval,
 		"https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/refs/heads/dev/.github/scripts/listings.json",
 		"internship", db,
 	)
 	graduates := observer.NewObserver(
-		3*time.Second,
+		pollInterval,
 		"https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/refs/heads/dev/.github/scripts/listings.json",
 		"new_grad", db,
 	)
