@@ -5,12 +5,15 @@ import (
 )
 
 type ResumeLLM interface {
-	// Tailor the resume and assess the fit for this posting in one request.
+	ScreenMatch(ctx context.Context, profile, category, requirements string) (string, error)
+
+	// Only assess fit during tailoring if there is no saved screening result.
 	CreateResumeElements(
 		ctx context.Context,
 		resumeElements *ResumeElements,
 		jobDescription, category string,
 		preferences []string,
+		matchLevel string,
 	) (*TailoredResumeElements, error)
 
 	// Parses a resume in string format into a structured format ([ResumeElements])
@@ -18,6 +21,7 @@ type ResumeLLM interface {
 }
 
 type JobDetails struct {
+	Requirements string `json:"requirements"`
 	Role         string `json:"role"`
 	JobType      string `json:"job_type" jsonschema:"enum=internship,enum=new_grad,enum=unknown"`
 	F1Acceptance string `json:"f1_acceptance" jsonschema:"enum=accepted,enum=excluded,enum=unknown"`
@@ -33,6 +37,10 @@ type ResumeElements struct {
 
 type TailoredResumeElements struct {
 	MatchLevel string `json:"match_level" jsonschema:"enum=Low match,enum=Fair match,enum=Good match,enum=Strong match"`
+	ResumeContent
+}
+
+type ResumeContent struct {
 	Experience []Experience
 	Projects   []Project
 	Skills     map[string][]string

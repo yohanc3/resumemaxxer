@@ -180,9 +180,9 @@ func (j *jobDelegator) fetchJobDetails(ctx context.Context, job detailsJob) erro
 
 	_, err = j.db.ExecContext(ctx, `
 		UPDATE job_postings
-		SET role = $2, job_type = $3, f1_acceptance = $4, details_status = 'ready'
+		SET role = $2, job_type = $3, f1_acceptance = $4, requirements = $5, details_status = 'ready'
 		WHERE id = $1 AND details_status = 'pending'
-	`, job.id, details.Role, details.JobType, details.F1Acceptance)
+	`, job.id, details.Role, details.JobType, details.F1Acceptance, details.Requirements)
 	if err != nil {
 		return fmt.Errorf("save details for %s: %w", job.id, err)
 	}
@@ -199,13 +199,17 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 
 	defer tx.Rollback()
 
+	// Read the saved score and current threshold together. Older postings have
+	// no requirements summary, so screen them using the original description.
 	rows, err := tx.QueryContext(ctx, `
 			SELECT
 				r.id, r.job_posting_id, j.formatted_description, 
 				COALESCE(j.company_name, r.company_name), r.subscriber_id, r.retries, r.status,
 				COALESCE(j.category, ''), s.preferences,
 				s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown'),
-				j.source_job_type, COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), s.job_type_preference
+				j.source_job_type, COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), s.job_type_preference,
+				COALESCE(NULLIF(j.requirements, ''), j.formatted_description),
+				s.minimum_match, COALESCE(r.match_level, '')
 			FROM resume_generation_queue AS r
 			JOIN job_postings j ON j.id = r.job_posting_id
 			JOIN subscribers s ON s.id = r.subscriber_id
@@ -240,6 +244,7 @@ func (j *jobDelegator) DelegateJobs(ctx context.Context) error {
 			&q.F1Mode,
 			&q.F1Acceptance,
 			&q.SourceJobType, &q.JobType, &q.PreferredJobType,
+			&q.Requirements, &q.MinimumMatch, &q.MatchLevel,
 		)
 
 		if err != nil {
@@ -354,6 +359,21 @@ func (j *jobDelegator) HandleJob(ctx context.Context, q *jobposting.QueueJob) er
 		slog.String("status", q.Status),
 		slog.Int("retries", q.Retries),
 	)
+
+	// Low+ accepts every score, so keep the original single tailoring call.
+	if q.MinimumMatch != "Low match" && q.MatchLevel == "" {
+		if err := j.resumeBuilder.ScreenMatch(ctx, q); err != nil {
+			return err
+		}
+	}
+
+	if q.MatchLevel != "" && !llm.MeetsMinimumMatch(q.MatchLevel, q.MinimumMatch) {
+		_, err := j.db.ExecContext(ctx, `
+			UPDATE resume_generation_queue SET status = 'skipped'
+			WHERE id = $1 AND status = 'create_tailored_resume'
+		`, q.ID)
+		return err
+	}
 
 	start := time.Now()
 	err := j.generateTailoredResume(ctx, q)

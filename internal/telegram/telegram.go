@@ -21,6 +21,7 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/lib/pq"
 	"github.com/yohanc3/resumemaxxer/internal/config"
+	"github.com/yohanc3/resumemaxxer/internal/llm"
 	"github.com/yohanc3/resumemaxxer/internal/metrics"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
@@ -557,8 +558,9 @@ func (t *TelegramHandler) parseResume(ctx context.Context, s *SignupQueueJob) er
 
 	_, err = t.db.ExecContext(
 		ctx,
-		"UPDATE parsed_resumes SET parsed_resume = $1 WHERE subscriber_id = $2",
+		"UPDATE parsed_resumes SET parsed_resume = $1, screening_profile = $2 WHERE subscriber_id = $3",
 		parsedResumeJSONB,
+		parsedResume.ScreeningProfile(),
 		s.subscriberID,
 	)
 	if err != nil {
@@ -819,8 +821,7 @@ func (a *Alert) filename() string {
 }
 
 func (a *Alert) meetsMinimumMatch() bool {
-	minimum := slices.Index(matchLevels, a.MinimumMatch)
-	return minimum >= 0 && a.MatchLevel.Valid && slices.Index(matchLevels, a.MatchLevel.String) >= minimum
+	return a.MatchLevel.Valid && llm.MeetsMinimumMatch(a.MatchLevel.String, a.MinimumMatch)
 }
 
 func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {

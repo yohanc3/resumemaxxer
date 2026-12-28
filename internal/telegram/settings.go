@@ -10,6 +10,7 @@ import (
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/lib/pq"
+	"github.com/yohanc3/resumemaxxer/internal/llm"
 )
 
 type settingsDraft struct {
@@ -99,7 +100,7 @@ func (t *TelegramHandler) editSettings(ctx context.Context, chatID int64, draft 
 		}
 		confirmation = "Preferences saved."
 	default:
-		if slices.Contains(matchLevels, action) {
+		if slices.Contains(llm.MatchLevels, action) {
 			if action == p.MinimumMatch {
 				return answer("")
 			}

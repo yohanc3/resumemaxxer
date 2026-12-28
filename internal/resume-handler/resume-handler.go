@@ -29,6 +29,50 @@ func NewResumeHandler(
 	return &ResumeHandler{db: db, objectStorage: objectStorage, resumeLLM: llm, resumeCompiler: resumeCompiler}
 }
 
+func (r *ResumeHandler) ScreenMatch(ctx context.Context, job *jobposting.QueueJob) error {
+	// Only load the full resume for subscribers who signed up before screening existed.
+	var profile string
+	var original []byte
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(screening_profile, ''),
+		       CASE WHEN screening_profile IS NULL THEN parsed_resume END
+		FROM parsed_resumes WHERE subscriber_id = $1
+	`, job.SubscriberID).Scan(&profile, &original)
+	if err != nil {
+		return fmt.Errorf("load screening profile: %w", err)
+	}
+	if profile == "" {
+		var resume llm.ResumeElements
+		if err := json.Unmarshal(original, &resume); err != nil {
+			return fmt.Errorf("decode baseline resume: %w", err)
+		}
+		profile = resume.ScreeningProfile()
+		_, err = r.db.ExecContext(ctx, `
+			UPDATE parsed_resumes SET screening_profile = $1
+			WHERE subscriber_id = $2 AND screening_profile IS NULL
+		`, profile, job.SubscriberID)
+		if err != nil {
+			return fmt.Errorf("save screening profile: %w", err)
+		}
+	}
+
+	level, err := r.resumeLLM.ScreenMatch(ctx, profile, job.Category, job.Requirements)
+	if err != nil {
+		return err
+	}
+
+	// Commit the score before tailoring so retries reuse it even if generation fails.
+	err = r.db.QueryRowContext(ctx, `
+		UPDATE resume_generation_queue SET match_level = COALESCE(match_level, $1)
+		WHERE id = $2 AND status = 'create_tailored_resume'
+		RETURNING match_level
+	`, level, job.ID).Scan(&job.MatchLevel)
+	if err != nil {
+		return fmt.Errorf("save job match: %w", err)
+	}
+	return nil
+}
+
 func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.QueueJob) ([]byte, string, error) {
 	var savedResume []byte
 	if err := r.db.QueryRowContext(ctx, `
@@ -71,6 +115,7 @@ func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.Q
 		queuejob.JobPostingDescription,
 		queuejob.Category,
 		queuejob.Preferences,
+		queuejob.MatchLevel,
 	)
 	if err != nil {
 		return nil, "", err
@@ -86,7 +131,7 @@ func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.Q
 	var savedJobID string
 	if err := r.db.QueryRowContext(ctx, `
 		UPDATE resume_generation_queue
-		SET generated_resume = $2::jsonb, match_level = $3
+		SET generated_resume = $2::jsonb, match_level = COALESCE(match_level, $3)
 		WHERE id = $1
 		RETURNING id
 	`, queuejob.ID, string(generatedResume), tailored.MatchLevel).Scan(&savedJobID); err != nil {
