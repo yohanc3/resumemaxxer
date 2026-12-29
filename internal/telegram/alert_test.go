@@ -30,6 +30,15 @@ func TestAlertCaption(t *testing.T) {
 	}
 }
 
+func TestAlertCompany(t *testing.T) {
+	a := Alert{CompanyName: " Interfor\n& Co ", Role: "GIS <Intern>", Category: "AI & Data", JobType: "internship",
+		MatchLevel: sql.NullString{String: "Fair match", Valid: true}}
+	want := "- <b>Interfor &amp; Co</b>\n- Role: GIS &lt;Intern&gt;\n- Category: AI &amp; Data\n- Job type: Internship\n🟧 Fair Match"
+	if got := a.caption(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestResumeFilename(t *testing.T) {
 	for _, tc := range []struct{ first, last, want string }{
 		{"Jane", "Doe", "Jane_Doe_Resume.pdf"},

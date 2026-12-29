@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"maps"
@@ -637,6 +638,7 @@ func (t *TelegramHandler) checkpoint(ctx context.Context, s *SignupQueueJob) err
 }
 
 type Alert struct {
+	CompanyName      string
 	ID               string
 	FirstName        string
 	LastName         string
@@ -682,6 +684,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 		ctx,
 		`SELECT r.id, COALESCE(p.parsed_resume->'Header'->>'FirstName', ''),
 		        COALESCE(p.parsed_resume->'Header'->>'LastName', ''), r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level, s.minimum_match,
+		        COALESCE(NULLIF(TRIM(j.company_name), ''), r.company_name, ''),
 		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''),
 		        COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), j.source_job_type, s.job_type_preference,
 		        s.preferences, s.f1_alert_mode, COALESCE(j.f1_acceptance, 'unknown')
@@ -716,6 +719,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 			&alert.ChatID,
 			&alert.MatchLevel,
 			&alert.MinimumMatch,
+			&alert.CompanyName,
 			&alert.Role,
 			&alert.Category,
 			&alert.JobType,
@@ -767,11 +771,14 @@ func (a *Alert) caption() string {
 	field := func(value string) string {
 		text := []rune(strings.Join(strings.Fields(value), " "))
 		if len(text) > 150 {
-			return string(text[:149]) + "…"
+			text = append(text[:149], '…')
 		}
-		return string(text)
+		return html.EscapeString(string(text))
 	}
 	var lines []string
+	if company := field(a.CompanyName); company != "" {
+		lines = append(lines, "- <b>"+company+"</b>")
+	}
 	if role := field(a.Role); role != "" {
 		lines = append(lines, "- Role: "+role)
 	}
@@ -854,6 +861,7 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 		Bytes: resumeFilePDFBytes,
 	})
 	doc.Caption = alert.caption()
+	doc.ParseMode = tgbotapi.ModeHTML
 	doc.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonURL("Apply", alert.JobPostingURL),
