@@ -14,8 +14,6 @@ import (
 	"github.com/yohanc3/resumemaxxer/internal/llm"
 )
 
-// productionize this section: create tempDir on startup of job-delegator, wire it all up, then do a final end-to-end
-
 type ResumeCompiler struct {
 	TempDir string
 }
