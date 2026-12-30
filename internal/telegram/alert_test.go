@@ -17,7 +17,7 @@ func TestAlertCaption(t *testing.T) {
 		"Strong match": "🟩 Strong Match",
 	} {
 		a.MatchLevel = sql.NullString{String: level, Valid: true}
-		want := "- Role: GIS Intern\n- Category: AI/ML/Data\n- Job type: Internship\n" + label
+		want := "<b>GIS Intern</b>\n\n- Category: AI/ML/Data\n- Job type: Internship\n\n" + label
 		if got := a.caption(); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
@@ -33,7 +33,7 @@ func TestAlertCaption(t *testing.T) {
 func TestAlertCompany(t *testing.T) {
 	a := Alert{CompanyName: " Interfor\n& Co ", Role: "GIS <Intern>", Category: "AI & Data", JobType: "internship",
 		MatchLevel: sql.NullString{String: "Fair match", Valid: true}}
-	want := "- <b>Interfor &amp; Co</b>\n- Role: GIS &lt;Intern&gt;\n- Category: AI &amp; Data\n- Job type: Internship\n🟧 Fair Match"
+	want := "<b>Interfor &amp; Co — GIS &lt;Intern&gt;</b>\n\n- Category: AI &amp; Data\n- Job type: Internship\n\n🟧 Fair Match"
 	if got := a.caption(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
