@@ -65,7 +65,7 @@ var (
 var (
 	ResumesDeliveredTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "telegram_resumes_delivered_total",
-		Help: "Resume documents successfully sent via Telegram.",
+		Help: "Resume alerts successfully sent via Telegram.",
 	})
 	SignupQueueDepth = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "telegram_signup_queue_depth",

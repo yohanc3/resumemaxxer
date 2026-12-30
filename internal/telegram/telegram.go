@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -644,8 +644,8 @@ type Alert struct {
 	LastName         string
 	JobPostingURL    string
 	ObjectKeyBase    string
-	SubscriberID     string
-	ChatID           string
+	ResumeID         string
+	ChatID           int64
 	MatchLevel       sql.NullString
 	MinimumMatch     string
 	Role             string
@@ -678,12 +678,10 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 	var alerts []*Alert
 
-	// Read the latest filters at delivery and use the original resume header for the PDF filename.
-	// A missing header should not prevent delivery.
+	// Recheck preferences at delivery. The PDF stays in R2 until the user downloads it.
 	rows, err := t.db.QueryContext(
 		ctx,
-		`SELECT r.id, COALESCE(p.parsed_resume->'Header'->>'FirstName', ''),
-		        COALESCE(p.parsed_resume->'Header'->>'LastName', ''), r.job_posting_url, r.subscriber_id, t.object_key_base, s.chat_id, r.match_level, s.minimum_match,
+		`SELECT r.id, r.job_posting_url, t.id, t.object_key_base, s.chat_id, r.match_level, s.minimum_match,
 		        COALESCE(NULLIF(TRIM(j.company_name), ''), r.company_name, ''),
 		        COALESCE(NULLIF(TRIM(j.role), ''), j.title, ''), COALESCE(j.category, ''),
 		        COALESCE(NULLIF(j.job_type, 'unknown'), j.source_job_type), j.source_job_type, s.job_type_preference,
@@ -695,7 +693,6 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 		  	AND t.subscriber_id = r.subscriber_id
 		 JOIN subscribers AS s
 			ON s.id = r.subscriber_id
-		 LEFT JOIN parsed_resumes p ON p.subscriber_id = r.subscriber_id
 		 WHERE r.status = 'deliver' AND j.details_status = 'ready'
 		 LIMIT 10
 		`,
@@ -711,10 +708,8 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 
 		err := rows.Scan(
 			&alert.ID,
-			&alert.FirstName,
-			&alert.LastName,
 			&alert.JobPostingURL,
-			&alert.SubscriberID,
+			&alert.ResumeID,
 			&alert.ObjectKeyBase,
 			&alert.ChatID,
 			&alert.MatchLevel,
@@ -755,7 +750,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 					ctx,
 					"alert error",
 					slog.String("resume queue generation id", alert.ID),
-					slog.String("chat id", alert.ChatID),
+					slog.Int64("chat id", alert.ChatID),
 					slog.String("error", err.Error()),
 				)
 			}
@@ -767,7 +762,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 }
 
 func (a *Alert) caption() string {
-	// Keep the caption within Telegram's limit even for long, multiline feed values.
+	// Keep the notification headline on one line and escape HTML from the feed.
 	field := func(value string) string {
 		text := []rune(strings.Join(strings.Fields(value), " "))
 		if len(text) > 150 {
@@ -775,13 +770,15 @@ func (a *Alert) caption() string {
 		}
 		return html.EscapeString(string(text))
 	}
-	var lines []string
-	if company := field(a.CompanyName); company != "" {
-		lines = append(lines, "- <b>"+company+"</b>")
+	company, role := field(a.CompanyName), field(a.Role)
+	headline := company
+	if company == "" {
+		headline = role
+	} else if role != "" {
+		headline += " — " + role
 	}
-	if role := field(a.Role); role != "" {
-		lines = append(lines, "- Role: "+role)
-	}
+
+	lines := []string{"<b>" + headline + "</b>", ""}
 	if category := field(a.Category); category != "" {
 		lines = append(lines, "- Category: "+category)
 	}
@@ -791,7 +788,7 @@ func (a *Alert) caption() string {
 	case "new_grad":
 		lines = append(lines, "- Job type: New Grad")
 	}
-	lines = append(lines, a.matchLabel())
+	lines = append(lines, "", a.matchLabel())
 	caption := strings.Join(lines, "\n")
 	if a.F1Mode != "all" && a.F1Acceptance == "accepted" {
 		caption += "\n⭐ This posting welcomes F-1 applicants."
@@ -844,47 +841,37 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 		return err
 	}
 
-	objectKey := fmt.Sprintf("%s.pdf", alert.ObjectKeyBase)
-
-	resumeFilePDFBytes, err := t.objectStorage.Get(ctx, objectKey)
+	// Reuse the same link if sending the alert needs to be retried.
+	var token string
+	err := t.db.QueryRowContext(ctx, `
+		UPDATE tailored_resumes SET download_token = COALESCE(download_token, $1)
+		WHERE id = $2 RETURNING download_token
+	`, rand.Text(), alert.ResumeID).Scan(&token)
 	if err != nil {
 		return err
 	}
 
-	chatID, err := strconv.Atoi(alert.ChatID)
-	if err != nil {
-		return err
-	}
-
-	doc := tgbotapi.NewDocument(int64(chatID), tgbotapi.FileBytes{
-		Name:  alert.filename(),
-		Bytes: resumeFilePDFBytes,
-	})
-	doc.Caption = alert.caption()
-	doc.ParseMode = tgbotapi.ModeHTML
-	doc.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
+	baseURL := config.Cfg.TelegramWebhookURL
+	message := tgbotapi.NewMessage(alert.ChatID, alert.caption())
+	message.ParseMode = tgbotapi.ModeHTML
+	message.DisableWebPagePreview = true
+	message.ReplyMarkup = tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonURL("Apply", alert.JobPostingURL),
-			tgbotapi.NewInlineKeyboardButtonURL(
-				"Open in Overleaf",
-				config.Cfg.TelegramWebhookURL+"/overleaf/"+alert.ObjectKeyBase,
-			),
+			tgbotapi.NewInlineKeyboardButtonURL("📄 Download Resume", baseURL+"/download/"+token),
+			tgbotapi.NewInlineKeyboardButtonURL("📝 Open in Overleaf", baseURL+"/overleaf/"+alert.ObjectKeyBase),
+		),
+		tgbotapi.NewInlineKeyboardRow(
+			tgbotapi.NewInlineKeyboardButtonURL("🚀 Apply", alert.JobPostingURL),
 		),
 	)
 
-	_, err = t.bot.Send(doc)
-	if err != nil {
+	if _, err := t.bot.Send(message); err != nil {
 		return err
 	}
 
 	metrics.ResumesDeliveredTotal.Inc()
 
-	err = t.markAlertDone(ctx, alert)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return t.markAlertDone(ctx, alert)
 }
 
 func (t *TelegramHandler) markAlertDone(ctx context.Context, alert *Alert) error {

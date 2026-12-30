@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -19,7 +20,7 @@ import (
 type ObjectStorage interface {
 	Put(ctx context.Context, fileBytes []byte, objectKey string, mimeType string) (string, error)
 	Get(ctx context.Context, objectKey string) ([]byte, error)
-	GetPresignedURL(ctx context.Context, objectKeyBase string) (string, error)
+	GetPresignedURL(ctx context.Context, objectKey, filename string) (string, error)
 	Delete(filename string) (string, error)
 }
 
@@ -72,12 +73,22 @@ func (o *R2) Get(ctx context.Context, objectKey string) ([]byte, error) {
 	return result, nil
 }
 
-func (o *R2) GetPresignedURL(ctx context.Context, objectKeyBase string) (string, error) {
-	res, err := o.r2PresignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+func (o *R2) GetPresignedURL(ctx context.Context, objectKey, filename string) (string, error) {
+	input := &s3.GetObjectInput{
 		Bucket: aws.String(o.bucketName),
-		Key: aws.String(objectKeyBase),
-	}, func (opts *s3.PresignOptions) {
-		opts.Expires = 120 * time.Minute	
+		Key: aws.String(objectKey),
+	}
+
+	// Keep the existing Overleaf import window. PDF links are issued on each click.
+	expiry := 2 * time.Hour
+	if filename != "" {
+		expiry = time.Minute
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+		input.ResponseContentDisposition = aws.String(disposition)
+	}
+
+	res, err := o.r2PresignClient.PresignGetObject(ctx, input, func(opts *s3.PresignOptions) {
+		opts.Expires = expiry
 	})
 
 	if err != nil {
