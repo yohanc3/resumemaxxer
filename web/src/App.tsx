@@ -1,3 +1,4 @@
+import Account from './Account'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -6,6 +7,8 @@ import {
   MapPin, Send, Star,
 } from 'lucide-react'
 import { getJobs, stages, updateStage, type Job, type Stage } from './jobs'
+
+const accountsEnabled = import.meta.env.VITE_WEB_ACCOUNTS === 'true'
 
 const pages = [
   { id: 'drops', name: 'New drops', icon: Inbox, includes: () => true },
@@ -143,7 +146,7 @@ export default function App() {
   return <>
     <header>
       <div className="brand"><img src="/marks/resumemaxxer.svg" alt="" />ResumeMaxxer</div>
-      <div className="account"><span><Send /> Telegram connected</span><b>Y</b></div>
+      {accountsEnabled ? <Account /> : <div className="account"><span><Send /> Telegram connected</span><b>Y</b></div>}
     </header>
     <div className="workspace">
       <nav aria-label="Workspace">
@@ -153,7 +156,7 @@ export default function App() {
           </a>)}
       </nav>
       <main>
-        <div className="heading"><h1>{page.name}</h1><small><Clock3 />Updated just now</small></div>
+        <div className="heading"><h1>{page.name}</h1><small><Clock3 />{accountsEnabled ? 'Sample jobs' : 'Updated just now'}</small></div>
         {query.isPending && <p>Loading jobs…</p>}
         {query.isError && <p role="alert">Couldn’t load jobs.</p>}
         {query.isSuccess && <InboxView key={page.id} applications={page.id === 'applications'}

@@ -9,6 +9,7 @@ require (
 	github.com/lib/pq v1.12.3
 	github.com/openai/openai-go/v2 v2.7.1
 	github.com/prometheus/client_golang v1.25.0
+	golang.org/x/crypto v0.57.0
 )
 
 require (

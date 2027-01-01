@@ -467,20 +467,20 @@ func (j *jobDelegator) generateTailoredResume(ctx context.Context, q *jobposting
 
 func (j *jobDelegator) checkpoint(ctx context.Context, q *jobposting.QueueJob) error {
 
-	q.Status = "deliver"
-
-	_, err := j.db.ExecContext(
-		ctx,
-		"UPDATE resume_generation_queue SET status = $1 WHERE id = $2",
-		q.Status,
-		q.ID,
-	)
-
-	if err != nil {
-		return err
+	// Serialize finalization with alert toggles and resume replacements.
+	err := j.db.QueryRowContext(ctx, `
+		 WITH owner AS (
+		   SELECT s.id,s.is_telegram_enabled FROM subscribers s
+		   WHERE s.id=$2 FOR SHARE
+		 )
+		 UPDATE resume_generation_queue r
+		 SET status=CASE WHEN owner.is_telegram_enabled THEN 'deliver' ELSE 'done' END
+		 FROM owner WHERE r.id=$1 AND owner.id=r.subscriber_id AND r.status='create_tailored_resume'
+		 RETURNING r.status`, q.ID, q.SubscriberID).Scan(&q.Status)
+	if err == sql.ErrNoRows {
+		return nil
 	}
-
-	return nil
+	return err
 
 }
 
@@ -528,7 +528,7 @@ func (j *jobDelegator) OnJobError(ctx context.Context, q *jobposting.QueueJob, j
 
 		_, err = tx.ExecContext(ctx, `
 			UPDATE resume_generation_queue SET status = 'failed'
-			WHERE id = $1
+			WHERE id = $1 AND status='create_tailored_resume'
 		`, q.ID)
 		if err != nil {
 			slog.ErrorContext(ctx, "error when setting resume queue job status to 'failed'.",
