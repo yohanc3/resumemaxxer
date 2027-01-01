@@ -32,7 +32,6 @@ export default function Landing() {
         <p>Arc needs Go and PostgreSQL experience. Your payments project used both.</p>
         <h4><FileText /> Tailored resume excerpt</h4>
         <p>Built a Go service that records payment events in PostgreSQL and retries failed transactions.</p>
-        <a href="/#matches">View example jobs →</a>
       </article>
     </section>
 
