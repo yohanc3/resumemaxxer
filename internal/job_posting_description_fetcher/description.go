@@ -1,9 +1,7 @@
 package jobpostingdescriptionfetcher
 
 import (
-	"encoding/json"
 	"errors"
-	"html"
 	"regexp"
 	"strings"
 
@@ -45,7 +43,7 @@ var containers = []string{
 	`[data-automation-id="jobPostingDescription"], .job__description, .ashby-job-posting-description, .jv-job-detail-description`,
 	`.posting-page .section-wrapper .section.page-centered:not(.posting-header):not(.last-section-apply)`,
 	`[itemprop="description"], .jobdescription, .job-description-data, .opportunity-description-responsive-wrapper`,
-	`[data-testid="marcom-web-rich-text"], .iCIMS_JobContent, #job-description, .job-description`,
+	`[data-testid="marcom-web-rich-text"], [class*="job-content__rich-text"], .iCIMS_JobContent, #job-description, .job-description`,
 }
 
 func extract(markup string) (Description, error) {
@@ -87,9 +85,10 @@ func extract(markup string) (Description, error) {
 	return Description{}, errNoDescription
 }
 
+var sectionTitle = regexp.MustCompile(`(?i)^(role overview|responsibilities|qualifications|requirements|preferred skills|what you.ll (do|bring)|about the role|work authorization|pay transparency)$`)
 var jobTerms = regexp.MustCompile(`(?i)\b(responsibilities|qualifications|requirements|what you.ll do|about the role|what you.ll bring|experience with|years of experience)\b`)
 var endOfPosting = regexp.MustCompile(`(?i)^(similar jobs|related jobs|recommended jobs|apply for this (job|position)|step 1 of [0-9]+|first name\*?)$`)
-var noise = regexp.MustCompile(`(?i)^(share on:|powered by smartrecruiters.*|copy link|email a friend|submit resume|job info(rmation)?|copy to clipboard|apply( now)?|back to search results|back to job openings|back to jobs|share this job|submit application|create (a )?job alert|accept all cookies)$`)
+var noise = regexp.MustCompile(`(?i)^(share on:|powered by smartrecruiters.*|copy link|email a friend|submit resume|job info(rmation)?|copy to clipboard|apply( now)?[.!]?|#li-[a-z0-9-]+|back to search results|back to job openings|back to jobs|share this job|submit application|create (a )?job alert|accept all cookies)$`)
 
 func usable(d Description) bool {
 	// A navigation menu can be long. Require at least one substantial line.
@@ -104,57 +103,20 @@ func usable(d Description) bool {
 	return false
 }
 
-// JobPosting may be a single object, an array, or a member of @graph.
-func jobPosting(doc *goquery.Document) Description {
-	var values []string
-	var visit func(any)
-	visit = func(v any) {
-		switch x := v.(type) {
-		case []any:
-			for _, item := range x {
-				visit(item)
-			}
-		case map[string]any:
-			visit(x["@graph"])
-			if isPosting(x["@type"]) {
-				if s, ok := x["description"].(string); ok && s != "" {
-					values = append(values, s)
-				}
-			}
-		}
-	}
-	doc.Find(`script[type="application/ld+json"]`).Each(func(_ int, s *goquery.Selection) {
-		var obj any
-		if json.Unmarshal([]byte(s.Text()), &obj) == nil {
-			visit(obj)
-		}
-	})
-	if len(values) != 1 {
-		return Description{}
-	}
-	raw := values[0]
-	if strings.Contains(raw, "&lt;") && !strings.Contains(raw, "<") {
-		raw = html.UnescapeString(raw)
-	}
-	if !strings.Contains(raw, "<") {
-		raw = html.UnescapeString(raw)
-		raw = strings.ReplaceAll(html.EscapeString(raw), "\n", "<br>")
-	}
-	fragment, err := goquery.NewDocumentFromReader(strings.NewReader(raw))
-	if err != nil {
-		return Description{}
-	}
-	fragment.Find("script,style,template,form,button").Remove()
-	return blocks(fragment.Find("body"), "json-ld")
-}
-
 func (d *Description) appendLine(kind, text string) {
 	if text == "" || noise.MatchString(text) {
 		return
 	}
-	if strings.HasPrefix(text, "•") || strings.HasPrefix(text, "- ") {
+	if strings.HasPrefix(text, "#") {
+		rest := strings.TrimLeft(text, "#")
+		if rest == "" || strings.HasPrefix(rest, " ") {
+			kind = "heading"
+			text = strings.TrimSpace(rest)
+		}
+	}
+	if strings.HasPrefix(text, "•") || strings.HasPrefix(text, "- ") || strings.HasPrefix(text, "* ") {
 		kind = "bullet"
-		text = strings.TrimSpace(strings.TrimLeft(text, "•-"))
+		text = strings.TrimSpace(strings.TrimLeft(text, "•-*"))
 	}
 	if text == "" {
 		return
@@ -169,7 +131,10 @@ func (d *Description) appendLine(kind, text string) {
 }
 
 func looksLikeHeading(text string) bool {
-	return strings.HasSuffix(text, ":") || (len(text) > 4 && strings.ToUpper(text) == text && strings.ToLower(text) != text)
+	if strings.HasSuffix(text, ":") || sectionTitle.MatchString(text) {
+		return true
+	}
+	return len(text) > 4 && strings.ToUpper(text) == text && strings.ToLower(text) != text && !strings.ContainsAny(text, "$€£")
 }
 
 func blocks(nodes *goquery.Selection, source string) Description {
@@ -237,18 +202,4 @@ func standaloneBold(n *dom.Node) bool {
 	s := goquery.NewDocumentFromNode(n).Selection
 	text := strings.TrimSpace(s.Text())
 	return len(text) > 0 && len(text) < 95 && text == strings.TrimSpace(s.Find("strong,b").First().Text())
-}
-
-func isPosting(value any) bool {
-	switch v := value.(type) {
-	case string:
-		return v == "JobPosting" || v == "https://schema.org/JobPosting"
-	case []any:
-		for _, item := range v {
-			if isPosting(item) {
-				return true
-			}
-		}
-	}
-	return false
 }

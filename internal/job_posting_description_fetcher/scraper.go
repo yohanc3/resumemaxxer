@@ -57,7 +57,7 @@ func postingURL(rawURL string) (string, error) {
 	switch {
 	case host == "jobs.ashbyhq.com" || strings.HasSuffix(host, ".csod.com"):
 		target.Path = strings.TrimSuffix(strings.TrimRight(target.Path, "/"), "/application")
-	case host == "jobs.lever.co" || host == "jobs.eu.lever.co" || strings.HasSuffix(host, ".clearcompany.com"):
+	case host == "apply.workable.com" || host == "jobs.lever.co" || host == "jobs.eu.lever.co" || strings.HasSuffix(host, ".clearcompany.com"):
 		target.Path = strings.TrimSuffix(strings.TrimRight(target.Path, "/"), "/apply")
 	}
 	return target.String(), nil
@@ -93,7 +93,7 @@ func (s *Scraper) Description(ctx context.Context, rawURL string) (Description, 
 		}
 		d, err := extract(markup)
 		// Workday often embeds one long JSON-LD paragraph before rendering the lists.
-		if err == nil && (len(d.Blocks) > 1 || attempt >= 3) {
+		if err == nil && (len(d.Blocks) > 1 || attempt == lastAttempt) {
 			return d, nil
 		}
 		if err != nil && !errors.Is(err, errNoDescription) {

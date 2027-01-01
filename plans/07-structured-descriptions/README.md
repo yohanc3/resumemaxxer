@@ -21,6 +21,20 @@ The browser tries scoped job markup first, a single JobPosting JSON-LD descripti
 
 [Sample](sample.json) indices 0–49 were drawn with Python random.Random(701) from 9,253 sorted unique HTTPS URLs marked active and visible in the two SimplifyJobs feeds. Indices 50–99 use the same generator without repeats, drawing 6 Lever, 6 SmartRecruiters, 5 Oracle, 5 iCIMS, 6 Greenhouse, 6 Ashby and 16 other hosts. The second group tests coverage, not overall prevalence.
 
+## Follow-up on 50 different postings
+
+[Second random sample](followup.json) uses seed 702 on the same sorted feed snapshot after excluding the first 100 URLs. [Results](followup.csv) use the final parser on the second browser capture. To repeat the live test, substitute followup.json for sample.json below.
+
+| Same 50 URLs | Before | Revised |
+| --- | ---: | ---: |
+| Returned text | 37 | 39 |
+| Heading or bullet | 32 | 39 |
+| Both | 28 | 37 |
+
+- Compare rows 28 and 43. Meta placed responsibilities and qualifications outside the introduction. Reading those JSON-LD fields recovered 15 and 16 list items. Eightfold used Markdown markers (17, 24, 26). Workable linked to an application form (2). Roblox used a custom rich-text container (25).
+- Five hosts failed DNS, two timed out and four showed no usable posting. This included a missing page and login screens. Live timing varied, especially on Workday.
+- Replaying 139 earlier HTML captures, including static and rendered versions, preserved all 83 earlier nonempty results. This checks coverage only. It cannot prove that every paragraph survived.
+
 ## Reproduce
 
 Run from the repository root with CHROME_BIN set. Use a fresh directory for the extracted JSON. The live test reports missing pages in its logs. The deterministic tests assert exact content and order.
