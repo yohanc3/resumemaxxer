@@ -1,0 +1,35 @@
+<svg class="sky" role="img" aria-label="A paper plane soaring over blue hills" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 650">
+<defs>
+ <linearGradient id="cloud" x2="0" y2="1"><stop stop-color="#fffef5"/><stop offset="1" stop-color="#eefaff"/></linearGradient>
+ <linearGradient id="ridge" x2="0" y2="1"><stop stop-color="#5499eb"/><stop offset="1" stop-color="#3266c7"/></linearGradient>
+ <linearGradient id="fold" x2="1" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#94bdff"/></linearGradient>
+ <pattern id="grain" width="4" height="4" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".8" fill="white"/></pattern>
+ <path id="puff" d="M0 200V80Q41 31 99 85C111 -16 251 -28 267 87Q354 38 383 129Q435 98 468 158Q535 153 577 200Z"/>
+ <path id="bird" d="M0 0Q15 -5 24 10Q26 -2 47 -1Q33 3 25 17Q14 4 0 0" fill="#2558a1"/>
+ <path id="route" d="M-25 350C246 293 301 621 552 495C683 430 541 357 526 435S682 611 997 338"/>
+ <mask id="trail" maskUnits="userSpaceOnUse" x="-50" y="0" width="1550" height="650">
+   <use href="#route" fill="none" stroke="white" stroke-width="8"/>
+ </mask>
+</defs>
+<g class="clouds" fill="url(#cloud)">
+<use href="#puff" transform="translate(-170 111) scale(.91 .81)"/>
+<use href="#puff" transform="translate(1740 5) scale(-.93 .82)"/>
+<use href="#puff" transform="translate(-104 275) scale(1.12 1.32)"/>
+<use href="#puff" transform="translate(1670 221) scale(-1.2 1.65)"/>
+</g>
+<path d="M0 387Q170 315 351 451Q502 417 645 518Q831 472 897 488Q1098 348 1229 401Q1410 286 1500 342V650H0" fill="#aecfff"/>
+<path d="M0 372Q186 431 326 518Q509 452 692 561Q907 425 1111 472Q1340 372 1500 424V650H0" fill="#7aaaf3"/>
+<path d="M0 464Q386 401 729 595Q962 519 1190 481Q1345 469 1500 375V650H0" fill="url(#ridge)"/>
+<path d="M0 615Q306 496 685 583Q1039 471 1500 588V650H0" fill="#204da8"/>
+<path d="M0 464Q386 401 729 595Q962 519 1190 481Q1345 469 1500 375V650H0" fill="url(#grain)" opacity=".24"/>
+<use href="#route" mask="url(#trail)" stroke="#1555bb" stroke-width="3.5" stroke-dasharray="10 12" stroke-linecap="round" fill="none"/>
+<g id="plane" transform="translate(972 316) rotate(-13)">
+<path d="M0 0L280 -85L79 38L72 109Z" fill="#174eb6"/>
+<path d="M0 0L280 -85L78 30Z" fill="white"/>
+<path d="M78 30L280 -85L106 57L72 109Z" fill="#6e9bea"/>
+<path d="M72 109L131 63L106 49Z" fill="#174eb6"/>
+<path d="M101 46L280 -85L192 115Z" fill="url(#fold)"/>
+</g>
+<g class="birds"><use href="#bird" transform="translate(247 224) rotate(-12)"/><use href="#bird" transform="translate(309 207) scale(.7)"/><use href="#bird" transform="translate(278 259) scale(.65)"/>
+</g>
+</svg>

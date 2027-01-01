@@ -142,7 +142,7 @@ export default function App() {
 
   return <>
     <header>
-      <div className="brand"><img src="/marks/resumemaxxer.svg" alt="" />ResumeMaxxer</div>
+      <a className="brand" href="/welcome"><img src="/marks/resumemaxxer.svg" alt="" />ResumeMaxxer</a>
       <div className="account"><span><Send /> Telegram connected</span><b>Y</b></div>
     </header>
     <div className="workspace">
