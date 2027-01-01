@@ -17,6 +17,7 @@ import (
 	"github.com/yohanc3/resumemaxxer/internal/storage/db"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
 	"github.com/yohanc3/resumemaxxer/internal/telegram"
+	"github.com/yohanc3/resumemaxxer/internal/web"
 )
 
 var SIGNUP_WORKER_LENGTH = 15
@@ -90,7 +91,7 @@ func main() {
 		slog.Error("error when initializing telegram bot webhook", slog.String("error", err.Error()))
 		return
 	}
-	
+
 	_, err = bot.Request(wh)
 	if err != nil {
 		slog.Error("error when attributing webhook to bot", slog.String("error", err.Error()))
@@ -107,6 +108,8 @@ func main() {
 
 	updates := bot.ListenForWebhook(path)
 	telegramHandler.RegisterEndpoints(http.DefaultServeMux)
+
+	web.NewHandler(db, config.Cfg).RegisterRoutes(http.DefaultServeMux)
 
 	go func() {
 		slog.Info("listening on port :8443")

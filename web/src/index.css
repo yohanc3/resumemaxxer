@@ -29,7 +29,13 @@ header {
 .account { gap: 22px; }
 .account span { color: var(--muted); font-size: 13px; gap: 7px; }
 .account svg { color: var(--blue); }
-.account b { background: #f1f3f5; border-radius: 50%; padding: 8px; width: 37px; text-align: center; }
+.account .connect { color: var(--blue); font-weight: 600; }
+.account-error {
+  position: absolute; right: var(--gutter); top: var(--header); z-index: 5;
+  max-width: min(360px, 90vw); padding: 14px; background: white;
+  border: 1px solid var(--line); box-shadow: 0 4px 20px #102a5914; border-radius: 12px;
+}
+.account-error button { margin-top: 8px; color: var(--blue); }
 .workspace { display: grid; grid-template-columns: clamp(202px, 17vw, 260px) 1fr; }
 nav { padding: 28px 16px; border-right: 1px solid var(--line); }
 nav a {
@@ -176,4 +182,10 @@ li + li { margin-top: 4px; }
   nav a { font-size: 11px; padding-inline: 4px; }
   .heading { padding-right: 0; }
   h1 { font-size: 19px; }
+}
+
+@media (max-width: 480px) {
+  .account { gap: 10px; }
+  .account .connect { font-size: 12px; }
+  .account .connect svg { display: none; }
 }

@@ -18,6 +18,10 @@ type Config struct {
 	R2AccountID              string `env:"R2_ACCOUNT_ID"`
 	R2AccessKeyID            string `env:"R2_ACCESS_KEY_ID"`
 	DelegatorIntervalSeconds int    `env:"DELEGATOR_INTERVAL_SECONDS"`
+	WebOrigin                string `env:"WEB_ORIGIN"`
+	ClerkIssuer              string `env:"CLERK_ISSUER"`
+	TelegramClientID         string `env:"TELEGRAM_OIDC_CLIENT_ID"`
+	TelegramClientSecret     string `env:"TELEGRAM_OIDC_CLIENT_SECRET"`
 	TelegramApiKey           string `env:"TELEGRAM_API_KEY"`
 	TelegramWebhookURL       string `env:"TELEGRAM_WEBHOOK_URL"`
 	DeepSeekAPIKey           string `env:"DEEPSEEK_API_KEY"`
