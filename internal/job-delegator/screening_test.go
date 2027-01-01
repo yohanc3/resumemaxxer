@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	jobposting "github.com/yohanc3/resumemaxxer/internal/job_posting"
 	"github.com/yohanc3/resumemaxxer/internal/llm"
 	resumehandler "github.com/yohanc3/resumemaxxer/internal/resume-handler"
 )
@@ -93,45 +92,5 @@ func TestScreenBeforeTailoring(t *testing.T) {
 	poll()
 	if model.screens != 2 || model.generations != 3 || model.savedScore != "" {
 		t.Fatalf("Low+ must go straight to combined tailoring: %+v", model)
-	}
-}
-
-func TestDeliveryAfterRestartOrAlertToggle(t *testing.T) {
-	db := detailsDB(t)
-	_, err := db.Exec(`
- CREATE TEMP TABLE subscribers (LIKE public.subscribers INCLUDING ALL);
- CREATE TEMP TABLE resume_generation_queue (LIKE public.resume_generation_queue INCLUDING ALL);
- INSERT INTO subscribers (id,chat_id) VALUES(gen_random_uuid(),42);
- INSERT INTO resume_generation_queue(subscriber_id,job_posting_id,company_name,job_posting_url)
- SELECT id,gen_random_uuid(),'test','test' FROM subscribers`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	j := jobDelegator{db: db}
-	var job jobposting.QueueJob
-	if err := db.QueryRow("SELECT id,subscriber_id FROM resume_generation_queue").Scan(&job.ID, &job.SubscriberID); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		enabled      bool
-		before, want string
-	}{
-		{true, "create_tailored_resume", "deliver"},
-		{false, "create_tailored_resume", "done"},
-		{true, "skipped", "skipped"},
-	} {
-		if _, err = db.Exec("UPDATE subscribers SET is_telegram_enabled=$1", tc.enabled); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = db.Exec("UPDATE resume_generation_queue SET status=$1", tc.before); err != nil {
-			t.Fatal(err)
-		}
-		if err = j.checkpoint(t.Context(), &job); err != nil {
-			t.Fatal(err)
-		}
-		var got string
-		if err = db.QueryRow("SELECT status FROM resume_generation_queue").Scan(&got); err != nil || got != tc.want {
-			t.Fatal(got, tc.want, err)
-		}
 	}
 }

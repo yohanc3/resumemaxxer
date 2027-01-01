@@ -109,7 +109,7 @@ func preferencesDB(t *testing.T) *sql.DB {
 func TestSignupPreferences(t *testing.T) {
 	db := preferencesDB(t)
 	var id string
-	if err := db.QueryRow("SELECT id FROM subscription_queue").Scan(&id); err != nil {
+	if err := db.QueryRow("SELECT id FROM subscribers").Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 

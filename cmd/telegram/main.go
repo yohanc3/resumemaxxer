@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/yohanc3/resumemaxxer/internal/config"
@@ -68,7 +67,7 @@ func main() {
 
 	resumeHandler := resumehandler.NewResumeHandler(db, r2, llmHandler, nil)
 
-	bot, err := tgbotapi.NewBotAPIWithClient(config.Cfg.TelegramApiKey, tgbotapi.APIEndpoint, &http.Client{Timeout: 15 * time.Second})
+	bot, err := tgbotapi.NewBotAPI(config.Cfg.TelegramApiKey)
 	if err != nil {
 		slog.Error("error when starting up telegram bot", slog.String("error", err.Error()))
 		return

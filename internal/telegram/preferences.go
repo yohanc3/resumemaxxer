@@ -122,6 +122,28 @@ func (p preferences) keyboard(prefix string) tgbotapi.InlineKeyboardMarkup {
 	return tgbotapi.NewInlineKeyboardMarkup(append(rows, controls)...)
 }
 
+func (t *TelegramHandler) sendUserPreferencesMessage(ctx context.Context, s *SignupQueueJob) error {
+	var p preferences
+	err := t.db.QueryRowContext(ctx, `
+		SELECT preferences, f1_alert_mode, job_type_preference FROM subscribers WHERE id = $1
+	`, s.subscriberID).Scan(pq.Array(&p.Categories), &p.F1Mode, &p.JobType)
+	if err != nil {
+		return err
+	}
+
+	message := tgbotapi.NewMessage(s.chatID, preferencePrompt)
+	message.ReplyMarkup = p.keyboard(s.subscriberID)
+	if _, err := t.bot.Send(message); err != nil {
+		return err
+	}
+
+	_, err = t.db.ExecContext(ctx, `
+		UPDATE subscription_queue SET claim_token = NULL, claim_until = NULL
+		WHERE subscriber_id = $1
+	`, s.subscriberID)
+	return err
+}
+
 func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb *tgbotapi.CallbackQuery) error {
 	if cb == nil {
 		return nil
@@ -154,8 +176,8 @@ func (t *TelegramHandler) handleUserPreferencesCallback(ctx context.Context, cb 
 		if prefix == "settings" {
 			return t.editSettings(ctx, chatID, draft, action, answer)
 		}
-		id = draft.signupID
-	} else if draft != nil && draft.signupID == id {
+		id = draft.subscriberID
+	} else if draft != nil && draft.subscriberID == id {
 		return answer("Use the latest /settings message.")
 	}
 
@@ -200,14 +222,13 @@ func (t *TelegramHandler) updateSignupPreferences(ctx context.Context, id string
 
 	// Serialize taps on this signup. Existing keyboards start with the saved categories.
 	var draft []byte
-	var subscriberID string
 	err = tx.QueryRowContext(ctx, `
-		SELECT s.id,s.preferences, s.f1_alert_mode, s.job_type_preference, q.preferences_draft
+		SELECT s.preferences, s.f1_alert_mode, s.job_type_preference, q.preferences_draft
 		FROM subscription_queue q
 		JOIN subscribers s ON s.id = q.subscriber_id
-		WHERE q.id = $1 AND s.chat_id = $2 AND q.status = 'awaiting_preferences'
-		FOR UPDATE OF s,q
-	`, id, chatID).Scan(&subscriberID, pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &draft)
+		WHERE s.id = $1 AND s.chat_id = $2 AND q.status = 'awaiting_preferences'
+		FOR UPDATE OF q
+	`, id, chatID).Scan(pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &draft)
 	if err != nil {
 		return p, err
 	}
@@ -222,7 +243,7 @@ func (t *TelegramHandler) updateSignupPreferences(ctx context.Context, id string
 		if p.validationError() != "" {
 			return p, nil
 		}
-		err = saveSignupPreferences(ctx, tx, subscriberID, p)
+		err = saveSignupPreferences(ctx, tx, id, p)
 	} else {
 		if !p.selectOption(action) {
 			return p, errNoChange
@@ -232,7 +253,7 @@ func (t *TelegramHandler) updateSignupPreferences(ctx context.Context, id string
 			return p, err
 		}
 		_, err = tx.ExecContext(ctx, `
-			UPDATE subscription_queue SET preferences_draft = $1 WHERE id = $2
+			UPDATE subscription_queue SET preferences_draft = $1 WHERE subscriber_id = $2
 		`, string(draft), id)
 	}
 	if err != nil {

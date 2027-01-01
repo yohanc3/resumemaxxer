@@ -4,16 +4,20 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/lib/pq"
@@ -34,7 +38,8 @@ type TelegramHandler struct {
 	currentSignupQueueJobs map[string]*SignupQueueJob
 	SIGNUP_WORKER_LENGTH   int
 	// Run processes commands and callbacks in order. Workers never access these drafts.
-	settings map[int64]*settingsDraft
+	settings  map[int64]*settingsDraft
+	linkCodes *sync.Map // enabled with the web API
 }
 
 type SignupQueueJob struct {
@@ -107,16 +112,23 @@ func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.Updat
 					slog.ErrorContext(ctx, "error opening settings", "error", err)
 				}
 
-			// Preserve Telegram update order when two uploads arrive together.
-			case update.Message != nil:
-				err := t.enqueueSignup(ctx, update)
-				if err != nil {
-					slog.ErrorContext(
-						ctx,
-						"error when signing user up",
-						slog.String("error", err.Error()),
-					)
+			case t.linkCodes != nil && update.Message != nil && update.Message.Command() == "start" && update.Message.CommandArguments() == "link":
+				if err := t.sendLinkCode(ctx, update.Message); err != nil {
+					slog.ErrorContext(ctx, "sending Telegram link code", "error", err)
 				}
+
+			// handle case where user is starting signup process
+			case update.Message != nil:
+				go func() {
+					err := t.enqueueSignup(ctx, update)
+					if err != nil {
+						slog.ErrorContext(
+							ctx,
+							"error when signing user up",
+							slog.String("error", err.Error()),
+						)
+					}
+				}()
 
 			}
 
@@ -181,9 +193,9 @@ func (t *TelegramHandler) updateSignupQueueMetrics(ctx context.Context) {
 	var depth, age float64
 	err := t.db.QueryRowContext(ctx, `
 		SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM NOW() - MIN(queued_at)), 0)
-		FROM subscription_queue q JOIN subscribers s ON s.id=q.subscriber_id
-		WHERE s.legacy_chat_id IS NULL AND q.failures<3 AND status IN ('archive', 'parse_resume_text', 'send_preferences_request', 'notify_user')
-		  AND NOT (q.id = ANY(COALESCE($1::uuid[], '{}'::uuid[])))
+		FROM subscription_queue
+		WHERE status IN ('archive', 'parse_resume_text', 'send_preferences_request', 'notify_user')
+		  AND NOT (id = ANY(COALESCE($1::uuid[], '{}'::uuid[])))
 	`, pq.Array(activeIDs)).Scan(&depth, &age)
 	if err != nil {
 		slog.ErrorContext(ctx, "could not measure signup queue", "error", err)
@@ -209,11 +221,6 @@ func (t *TelegramHandler) startWorker(
 		err := t.handleSignup(ctx, signupQueueJob)
 		metrics.SignupActiveWorkers.Dec()
 		if err != nil {
-			if ctx.Err() == nil {
-				if failureErr := t.failSignup(ctx, signupQueueJob); failureErr != nil {
-					slog.ErrorContext(ctx, "could not record signup failure", "error", failureErr)
-				}
-			}
 			slog.ErrorContext(
 				ctx,
 				"error when handling signup",
@@ -242,14 +249,7 @@ func (t *TelegramHandler) enqueueSignup(
 		return fmt.Errorf("message received is nil")
 	}
 
-	msg := update.Message
-	if msg.Chat == nil || !msg.Chat.IsPrivate() || msg.From == nil || msg.From.ID != msg.Chat.ID {
-		return nil
-	}
-	if msg.Command() == "start" && strings.HasPrefix(msg.CommandArguments(), "link_") {
-		return t.linkBot(ctx, msg)
-	}
-	if msg.Command() == "start" {
+	if strings.Contains(update.Message.Text, "/start") {
 		_, err := t.bot.Send(
 			tgbotapi.NewMessage(update.Message.Chat.ID, "Send your resume (PDF) to start!"),
 		)
@@ -272,14 +272,16 @@ func (t *TelegramHandler) enqueueSignup(
 			return err
 		}
 
+		slog.ErrorContext(
+			ctx,
+			"error when sending message: 'message type not supported': %w",
+			slog.String("message", fmt.Sprintf("%+v", update)),
+		)
+
 		return nil
 	}
 
-	chatID := msg.Chat.ID
-	if msg.Document.MimeType != "application/pdf" && !strings.HasSuffix(strings.ToLower(msg.Document.FileName), ".pdf") {
-		_, err := t.bot.Send(tgbotapi.NewMessage(chatID, "Please upload your resume as a PDF."))
-		return err
-	}
+	chatID := update.Message.Chat.ID
 	fileURL, err := t.bot.GetFileDirectURL(update.Message.Document.FileID)
 	if err != nil {
 		return fmt.Errorf(
@@ -288,10 +290,50 @@ func (t *TelegramHandler) enqueueSignup(
 		)
 	}
 
-	if err := t.restartTelegram(ctx, chatID, msg.From.ID, fileURL); err != nil {
+	subscriberID := uuid.New()
+	// we want to ignore any request to move 'awaiting_preferences' since this step
+	// can be ignored by the user, thus letting the worker unnecessarily wait on its status
+	// moving forward
+
+	tx, err := t.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	delete(t.settings, chatID)
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(
+		ctx,
+		"INSERT INTO subscribers (id, chat_id) VALUES ($1, $2)",
+		subscriberID,
+		chatID,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(
+		ctx,
+		"INSERT INTO subscription_queue (subscriber_id, telegram_document_url) VALUES ($1, $2)",
+		subscriberID,
+		fileURL,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(
+		ctx,
+		"INSERT INTO parsed_resumes (subscriber_id, parsed_resume) VALUES ($1, NULL)",
+		subscriberID,
+	)
+	if err != nil {
+		return err
+	}
+
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -307,12 +349,12 @@ func (t *TelegramHandler) getSignupQueueJobs(ctx context.Context) ([]*SignupQueu
 	}
 
 	rows, err := t.db.QueryContext(ctx, `
-			SELECT q.id, q.subscriber_id, q.status, COALESCE(q.telegram_document_url,''),
-				   COALESCE(s.chat_id,0), COALESCE(r.object_key, ''), COALESCE(r.filename, '')
+			SELECT q.id, q.subscriber_id, q.status, q.telegram_document_url,
+				   s.chat_id, COALESCE(r.object_key, ''), COALESCE(r.filename, '')
 			FROM subscription_queue as q
 			LEFT JOIN resumes AS r ON r.subscriber_id = q.subscriber_id
 			JOIN subscribers AS s ON s.id = q.subscriber_id
-				WHERE s.legacy_chat_id IS NULL AND q.failures<3 AND q.status IN ('archive', 'parse_resume_text','send_preferences_request', 'notify_user')
+				WHERE q.status IN ('archive', 'parse_resume_text','send_preferences_request', 'notify_user')
 				AND NOT (q.id = ANY (COALESCE($1::uuid[], '{}'::uuid[])))
 			FOR UPDATE of q SKIP LOCKED
 			LIMIT $2
@@ -357,6 +399,248 @@ func (t *TelegramHandler) getSignupQueueJobs(ctx context.Context) ([]*SignupQueu
 	}
 
 	return signupQueueJobs, nil
+}
+
+func (t *TelegramHandler) handleSignup(ctx context.Context, s *SignupQueueJob) error {
+
+	for {
+		var err error
+
+		switch s.status {
+
+		// Possible statuses are: archive, parse_resume_text, notify_user,
+		//
+		// fyi: each function is responsible for its own cleanup in case of a failure
+		case "archive":
+			err = t.archiveResume(ctx, s)
+
+		case "parse_resume_text":
+			err = t.parseResume(ctx, s)
+
+		case "send_preferences_request":
+			err = t.sendUserPreferencesMessage(ctx, s)
+
+		// awaiting_preferences is never hit, because the worker omits these type of signup queue jobs
+		// we want to explicitly ignore them, regardless.
+		case "awaiting_preferences":
+			return nil
+
+		case "notify_user":
+			err = t.notifyUser(ctx, s)
+
+		case "finished":
+			slog.InfoContext(
+				ctx,
+				"successfully signed up a new user",
+				slog.String("subscriberID", s.subscriberID),
+			)
+			return nil
+
+		default:
+			return fmt.Errorf("unknown step: %s", s.status)
+		}
+
+		if err != nil {
+			return fmt.Errorf("error when completing signup: %w", err)
+		}
+
+		// Persists outputs and the next step atomically.
+		// If this fails, we don't execute the next step.
+		if err := t.checkpoint(ctx, s); err != nil {
+			return err
+		}
+
+	}
+
+}
+
+func (t *TelegramHandler) archiveResume(ctx context.Context, s *SignupQueueJob) error {
+
+	if s.filename == "" && s.objectKey == "" {
+		s.filename, s.objectKey = objectstorage.CreateFileMetadata(s.subscriberID)
+	}
+
+	_, err := t.db.ExecContext(
+		ctx,
+		"INSERT INTO resumes (subscriber_id, object_key, filename, status) VALUES ($1, $2, $3, 'pending')",
+		s.subscriberID,
+		s.objectKey,
+		s.filename,
+	)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.telegramDocumentURL, nil)
+	if err != nil {
+		slog.Error("error when forming telegram document request to archive it", slog.String("error", err.Error()))
+		return fmt.Errorf("error when forming telegram document request to archive it")
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		slog.Error("error when downloading user document to archive it", slog.String("error", err.Error()))
+		return fmt.Errorf("error when downloading user document to archive it")
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return errors.New("document download status isn't OK")
+	}
+	defer resp.Body.Close()
+
+	bytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("error when reading file bytes: %w", err)
+	}
+
+	_, err = t.objectStorage.Put(ctx, bytes, s.objectKey, "application/pdf")
+	if err != nil {
+		return fmt.Errorf("error when storing resume")
+	}
+
+	_, err = t.db.ExecContext(
+		ctx,
+		"UPDATE resumes SET status = 'archived' WHERE subscriber_id = $1",
+		s.subscriberID,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = t.db.ExecContext(
+		ctx,
+		"UPDATE subscription_queue SET status = 'parse_resume_text' WHERE subscriber_id = $1",
+		s.subscriberID,
+	)
+	if err != nil {
+		return err
+	}
+
+	slog.InfoContext(
+		ctx,
+		"successfully archived user's resume",
+		slog.String("subscriber_id", s.subscriberID),
+		slog.String("object key", s.objectKey),
+	)
+
+	return nil
+
+}
+
+func (t *TelegramHandler) parseResume(ctx context.Context, s *SignupQueueJob) error {
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.telegramDocumentURL, nil)
+	if err != nil {
+		slog.Error("error when forming telegram document request", slog.String("error", err.Error()))
+		return fmt.Errorf("error when forming telegram document request")
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		slog.Error("error when downloading user document", slog.String("error", err.Error()))
+		return fmt.Errorf("error when downloading user document")
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return errors.New("document download status isn't OK")
+	}
+	defer resp.Body.Close()
+
+	bytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("error when reading file bytes: %w", err)
+	}
+
+	parsedResume, err := t.resumeHandler.ParseResume(ctx, bytes)
+	if err != nil {
+		return fmt.Errorf("parsing resume went wrong: %w", err)
+	}
+
+	parsedResumeJSONB, err := json.Marshal(parsedResume)
+	if err != nil {
+		return err
+	}
+
+	_, err = t.db.ExecContext(
+		ctx,
+		"UPDATE parsed_resumes SET parsed_resume = $1, screening_profile = $2 WHERE subscriber_id = $3",
+		parsedResumeJSONB,
+		parsedResume.ScreeningProfile(),
+		s.subscriberID,
+	)
+	if err != nil {
+		return err
+	}
+
+	slog.InfoContext(
+		ctx,
+		"successfully parsed user's resume",
+		slog.String("subscriber_id", s.subscriberID),
+	)
+
+	return nil
+}
+
+func (t *TelegramHandler) notifyUser(ctx context.Context, s *SignupQueueJob) error {
+
+	_, err := t.bot.Send(
+		tgbotapi.NewMessage(
+			s.chatID,
+			"You've been successfully signed up for new internship postings!",
+		),
+	)
+	if err != nil {
+		return err
+	}
+
+	slog.InfoContext(
+		ctx,
+		"successfully sent subscription notification to user",
+		slog.String("subscriber_id", s.subscriberID),
+	)
+	return nil
+}
+
+func (t *TelegramHandler) checkpoint(ctx context.Context, s *SignupQueueJob) error {
+
+	switch s.status {
+
+	case "archive":
+		s.status = "parse_resume_text"
+
+	case "parse_resume_text":
+		s.status = "send_preferences_request"
+
+	case "send_preferences_request":
+		s.status = "awaiting_preferences"
+
+	case "awaiting_preferences":
+		s.status = "notify_user"
+
+	case "notify_user":
+		s.status = "finished"
+
+	case "finished":
+		slog.InfoContext(ctx, "successfully signed up user", slog.String("userid", s.subscriberID))
+		return nil
+
+	}
+
+	_, err := t.db.ExecContext(
+		ctx,
+		`UPDATE subscription_queue
+			SET status = $1 WHERE subscriber_id = $2
+		`,
+		s.status,
+		s.subscriberID,
+	)
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 type Alert struct {
@@ -415,7 +699,7 @@ func (t *TelegramHandler) handleAlerts(ctx context.Context) error {
 		  	AND t.subscriber_id = r.subscriber_id
 		 JOIN subscribers AS s
 			ON s.id = r.subscriber_id
-		 WHERE s.is_telegram_enabled AND r.status = 'deliver' AND j.details_status = 'ready'
+		 WHERE r.status = 'deliver' AND j.details_status = 'ready'
 		 LIMIT 10
 		`,
 	)
@@ -564,25 +848,8 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 	}
 
 	// Reuse the same link if sending the alert needs to be retried.
-	tx, err := t.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// A restart may have canceled this delivery after the polling query.
-	var current bool
-	err = tx.QueryRowContext(ctx, `SELECT true FROM resume_generation_queue r
-		JOIN subscribers s ON s.id=r.subscriber_id
-		WHERE r.id=$1 AND r.status='deliver' AND s.is_telegram_enabled AND s.chat_id=$2
-		FOR UPDATE OF r`, alert.ID, alert.ChatID).Scan(&current)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
 	var token string
-	err = tx.QueryRowContext(ctx, `
+	err := t.db.QueryRowContext(ctx, `
 		UPDATE tailored_resumes SET download_token = COALESCE(download_token, $1)
 		WHERE id = $2 RETURNING download_token
 	`, rand.Text(), alert.ResumeID).Scan(&token)
@@ -608,12 +875,20 @@ func (t *TelegramHandler) handleAlert(ctx context.Context, alert *Alert) error {
 		return err
 	}
 
-	if _, err = tx.ExecContext(ctx, "UPDATE resume_generation_queue SET status='done' WHERE id=$1", alert.ID); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
 	metrics.ResumesDeliveredTotal.Inc()
+
+	return t.markAlertDone(ctx, alert)
+}
+
+func (t *TelegramHandler) markAlertDone(ctx context.Context, alert *Alert) error {
+	_, err := t.db.ExecContext(
+		ctx,
+		"UPDATE resume_generation_queue SET status = 'done' WHERE id = $1",
+		alert.ID,
+	)
+	if err != nil {
+		return err
+	}
+
 	return nil
 }

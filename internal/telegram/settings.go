@@ -15,7 +15,6 @@ import (
 
 type settingsDraft struct {
 	subscriberID string
-	signupID     string
 	messageID    int
 	prefix       string
 	expires      time.Time
@@ -33,22 +32,20 @@ func (t *TelegramHandler) openSettings(ctx context.Context, msg *tgbotapi.Messag
 	draft := settingsDraft{prefix: "settings"}
 	p := &draft.choices
 
-	// Bind the draft to this signup so an old button cannot edit a replacement.
+	// Each resume upload creates a subscriber. Open the most recent signup for this chat.
 	err := t.db.QueryRowContext(ctx, `
-		SELECT s.id, q.id, CASE WHEN q.failures>=3 THEN 'failed' ELSE q.status END, s.preferences, s.f1_alert_mode, s.job_type_preference,
+		SELECT s.id, q.status, s.preferences, s.f1_alert_mode, s.job_type_preference,
 		       s.minimum_match, q.preferences_draft
 		FROM subscribers s JOIN subscription_queue q ON q.subscriber_id = s.id
 		WHERE s.chat_id = $1
-	`, chatID).Scan(&draft.subscriberID, &draft.signupID, &status, pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &p.MinimumMatch, &pending)
+		ORDER BY s.created_at DESC LIMIT 1
+	`, chatID).Scan(&draft.subscriberID, &status, pq.Array(&p.Categories), &p.F1Mode, &p.JobType, &p.MinimumMatch, &pending)
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_, err = t.bot.Send(tgbotapi.NewMessage(chatID, "Send your resume (PDF) to start signup."))
 		return err
 	case err != nil:
-		return err
-	case status == "failed":
-		_, err = t.bot.Send(tgbotapi.NewMessage(chatID, "Signup failed. Send your resume again to restart."))
 		return err
 	case status == "awaiting_preferences":
 		draft.prefix = "signup"
@@ -95,9 +92,8 @@ func (t *TelegramHandler) editSettings(ctx context.Context, chatID int64, draft 
 		var savedID string
 		err := t.db.QueryRowContext(ctx, `
 			UPDATE subscribers SET preferences = $1, f1_alert_mode = $2, job_type_preference = $3, minimum_match = $4
-			WHERE id = $5 AND chat_id = $6 AND EXISTS (SELECT FROM subscription_queue
-		            WHERE id=$7 AND subscriber_id=$5 AND status='finished') RETURNING id
-		`, pq.Array(p.Categories), p.F1Mode, p.JobType, p.MinimumMatch, draft.subscriberID, chatID, draft.signupID).Scan(&savedID)
+			WHERE id = $5 AND chat_id = $6 RETURNING id
+		`, pq.Array(p.Categories), p.F1Mode, p.JobType, p.MinimumMatch, draft.subscriberID, chatID).Scan(&savedID)
 		if err != nil {
 			_ = answer("Could not save preferences. Try again.")
 			return err

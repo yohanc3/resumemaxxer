@@ -160,8 +160,7 @@ func (o *Observer) processListings(ctx context.Context, listings []*jobposting.L
 				INSERT INTO resume_generation_queue (job_posting_id, job_posting_url, company_name, subscriber_id)
 				SELECT j.id, j.url, j.company_name, s.id
 				FROM added j JOIN subscribers s ON j.category = ANY(s.preferences)
-					AND j.source_job_type = s.job_type_preference AND s.legacy_chat_id IS NULL
-				FOR SHARE OF s
+					AND j.source_job_type = s.job_type_preference
 				ON CONFLICT (subscriber_id, job_posting_id) DO NOTHING
 			)
 			INSERT INTO job_description_fetch_queue (job_posting_id, status)

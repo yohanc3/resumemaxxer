@@ -49,7 +49,7 @@ func (r *ResumeHandler) ScreenMatch(ctx context.Context, job *jobposting.QueueJo
 		profile = resume.ScreeningProfile()
 		_, err = r.db.ExecContext(ctx, `
 			UPDATE parsed_resumes SET screening_profile = $1
-			WHERE subscriber_id = $2 AND screening_profile IS NULL AND parsed_resume IS NOT NULL
+			WHERE subscriber_id = $2 AND screening_profile IS NULL
 		`, profile, job.SubscriberID)
 		if err != nil {
 			return fmt.Errorf("save screening profile: %w", err)
@@ -132,7 +132,7 @@ func (r *ResumeHandler) CreateResume(ctx context.Context, queuejob *jobposting.Q
 	if err := r.db.QueryRowContext(ctx, `
 		UPDATE resume_generation_queue
 		SET generated_resume = $2::jsonb, match_level = COALESCE(match_level, $3)
-		WHERE id = $1 AND status='create_tailored_resume'
+		WHERE id = $1
 		RETURNING id
 	`, queuejob.ID, string(generatedResume), tailored.MatchLevel).Scan(&savedJobID); err != nil {
 		return nil, "", fmt.Errorf("save generated resume: %w", err)
