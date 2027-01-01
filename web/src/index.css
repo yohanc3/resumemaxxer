@@ -1,9 +1,9 @@
 :root {
   font: 14px/1.5 'Inter Variable', sans-serif;
-  color: #172233;
+  color: #102a59;
   --muted: #606e80;
   --line: #e6e9ee;
-  --blue: #077cc3;
+  --blue: #144ec3;
   --header: 72px;
   --gutter: clamp(20px, 2.5vw, 44px);
   -webkit-font-smoothing: antialiased;
@@ -24,7 +24,7 @@ header {
   border-bottom: 1px solid var(--line);
   justify-content: space-between;
 }
-.brand { font-weight: 720; font-size: 20px; letter-spacing: -.8px; }
+.brand { color: inherit; text-decoration: none; font-weight: 720; font-size: 20px; letter-spacing: -.8px; }
 .brand img { width: 32px; }
 .account { gap: 22px; }
 .account span { color: var(--muted); font-size: 13px; gap: 7px; }
@@ -43,7 +43,7 @@ nav a {
 }
 nav svg { width: 19px; height: 19px; }
 nav a:hover, .row:hover { background: #fafafa; }
-nav a[aria-current] { background: #f5f6f8; color: var(--blue); font-weight: 620; }
+nav a[aria-current] { background: #e3f2ff; color: var(--blue); font-weight: 620; }
 nav a:nth-child(3) { margin-top: 28px; position: relative; }
 nav a:nth-child(3)::before {
   content: '';
@@ -93,7 +93,7 @@ select { appearance: none; padding-right: 36px; }
   gap: 14px;
   border-bottom: 1px solid var(--line);
 }
-.row[aria-pressed=true] { box-shadow: inset 3px 0 var(--blue); background: #f7f8fa; }
+.row[aria-pressed=true] { box-shadow: inset 3px 0 var(--blue); background: #f3f8ff; }
 time { align-self: flex-start; margin-left: auto; }
 .summary { display: grid; gap: 3px; }
 .summary small { font-size: 13px; }
@@ -134,7 +134,7 @@ h2 { margin-top: 26px; }
 .actions, .resume { margin-top: 24px; flex-wrap: wrap; }
 .actions { padding-bottom: 25px; border-bottom: 1px solid var(--line); }
 .actions .primary { background: var(--blue); color: white; border-color: transparent; padding-inline: 24px; }
-.primary:hover { background: #076eae; }
+.primary:hover { background: #0d337b; }
 h3 { margin-top: 24px; font-size: 16px; font-weight: 630; letter-spacing: -.35px; }
 p, ul { color: #536172; line-height: 1.75; margin-top: 8px; }
 ul { padding-left: 20px; }
