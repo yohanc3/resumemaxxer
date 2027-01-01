@@ -17,6 +17,7 @@ import (
 	"github.com/yohanc3/resumemaxxer/internal/storage/db"
 	objectstorage "github.com/yohanc3/resumemaxxer/internal/storage/objectStorage"
 	"github.com/yohanc3/resumemaxxer/internal/telegram"
+	"github.com/yohanc3/resumemaxxer/internal/web"
 )
 
 var SIGNUP_WORKER_LENGTH = 15
@@ -107,9 +108,8 @@ func main() {
 
 	updates := bot.ListenForWebhook(path)
 	telegramHandler.RegisterEndpoints(http.DefaultServeMux)
-	if os.Getenv("WEB_ACCOUNTS_ENABLED") == "true" {
-		telegramHandler.RegisterAccounts(http.DefaultServeMux)
-	}
+
+	web.NewHandler(db, config.Cfg).RegisterRoutes(http.DefaultServeMux)
 
 	go func() {
 		slog.Info("listening on port :8443")

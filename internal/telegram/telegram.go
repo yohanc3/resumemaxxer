@@ -38,8 +38,7 @@ type TelegramHandler struct {
 	currentSignupQueueJobs map[string]*SignupQueueJob
 	SIGNUP_WORKER_LENGTH   int
 	// Run processes commands and callbacks in order. Workers never access these drafts.
-	settings  map[int64]*settingsDraft
-	linkCodes *sync.Map // enabled with the web API
+	settings map[int64]*settingsDraft
 }
 
 type SignupQueueJob struct {
@@ -110,11 +109,6 @@ func (t *TelegramHandler) Run(ctx context.Context, updatesChannel tgbotapi.Updat
 			case update.Message != nil && update.Message.IsCommand() && update.Message.Command() == "settings":
 				if err := t.openSettings(ctx, update.Message); err != nil {
 					slog.ErrorContext(ctx, "error opening settings", "error", err)
-				}
-
-			case t.linkCodes != nil && update.Message != nil && update.Message.Command() == "start" && update.Message.CommandArguments() == "link":
-				if err := t.sendLinkCode(ctx, update.Message); err != nil {
-					slog.ErrorContext(ctx, "sending Telegram link code", "error", err)
 				}
 
 			// handle case where user is starting signup process

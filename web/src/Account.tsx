@@ -1,78 +1,67 @@
-import { useState, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { SignInButton, useAuth, UserButton } from '@clerk/react'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Send } from 'lucide-react'
-import './account.css'
+import { useState } from 'react'
 
-type Account = { Username: string; Connected: boolean; Bot: string }
-
-async function loadAccount(): Promise<Account | null> {
-  const res = await fetch('/api/me')
-  if (res.status === 401) return null
-  if (!res.ok) throw new Error('Could not load your account.')
-  return res.json()
-}
-
-type Action = { path: string; data?: Record<string, unknown> }
-
-async function submit({ path, data }: Action) {
-  const res = await fetch('/api/' + path, {
-    method: 'POST',
-    headers: { 'X-ResumeMaxxer': '1', 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  })
-  if (!res.ok) throw new Error(await res.text())
+const linkErrors: Record<string, string> = {
+  expired: 'This Telegram link expired. Please try again.',
+  cancelled: 'Telegram login was cancelled.',
+  invalid: 'We couldn’t verify your Telegram account.',
+  unavailable: 'No available subscriber. Complete signup in the Telegram bot first, or check whether it’s already linked.',
+  conflict: 'This account is already linked.',
+  failed: 'Couldn’t connect Telegram. Please try again.',
 }
 
 export default function Account() {
-  const client = useQueryClient()
-  const [open, setOpen] = useState(false)
-  const [register, setRegister] = useState(false)
-  const query = useQuery({ queryKey: ['me'], queryFn: loadAccount })
-  const account = query.data
-  const action = useMutation({
-    mutationFn: submit,
-    onSuccess: () => client.invalidateQueries({ queryKey: ['me'] }),
-  })
+  const { isLoaded, isSignedIn, userId, getToken } = useAuth()
+  const [notice, setNotice] = useState(() => new URLSearchParams(location.search).get('telegram'))
 
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = event.currentTarget
-    action.mutate({ path: form.name, data: Object.fromEntries(new FormData(form)) })
+  async function request(path: string, method: 'GET' | 'POST') {
+    const token = await getToken()
+    if (!token) throw new Error('Sign in again to continue.')
+
+    const response = await fetch(path, { method, headers: { Authorization: `Bearer ${token}` } })
+    if (response.status === 503) throw new Error('Telegram linking isn’t configured yet.')
+    if (!response.ok) throw new Error('Couldn’t reach your account. Please try again.')
+    return response.json()
   }
 
-  return <div className="account-menu">
-    <button onClick={() => setOpen(true)} aria-expanded={open}>
-      {account?.Connected && <Send />}{account?.Username || 'Sign in'}
-    </button>
-    {open && <dialog ref={node => { if (node && !node.open) node.showModal() }}
-      aria-label="Account" onClose={() => { setOpen(false); action.reset() }}>
-      <div className="line"><h2>{account?.Username || (register ? 'Create account' : 'Sign in')}</h2>
-        <button onClick={() => setOpen(false)}>Close</button></div>
-      <fieldset disabled={action.isPending}>
-        {query.isPending && 'Loading…'}
-        {account === null && <>
-          <form name={register ? 'register' : 'login'} onSubmit={onSubmit}>
-            <label>Username<input name="Username" autoComplete="username" required pattern="[a-zA-Z0-9_]{3,32}" /></label>
-            <label>Password<input name="Password" type="password" required minLength={12}
-              autoComplete={register ? 'new-password' : 'current-password'} /></label>
-            <small>Use 3–32 letters, numbers or underscores for your username and at least 12 characters for your password.</small>
-            <button className="confirm">{register ? 'Create account' : 'Sign in'}</button>
-          </form>
-          <button onClick={() => { setRegister(!register); action.reset() }}>{register ? 'Already registered? Sign in' : 'Create account'}</button>
-        </>}
-        {account && <>
-          {account.Connected ? <p>Telegram connected</p> :
-            <form name="telegram/confirm" onSubmit={onSubmit}>
-              <a href={`https://t.me/${account.Bot}?start=link`} target="_blank" rel="noreferrer">Open Telegram and press Start ↗</a>
-              <small>New to the bot? Send your resume there first, then reopen this link.</small>
-              <label>Code from Telegram<input name="Code" autoComplete="one-time-code" required /></label>
-              <small>The code expires in five minutes.</small>
-              <button className="confirm">Connect Telegram</button>
-            </form>}
-          <button onClick={() => action.mutate({ path: 'logout' })}>Sign out</button>
-        </>}
-      </fieldset>
-      {(query.error || action.error) && <p role="alert">{query.error?.message || action.error?.message}</p>}
-    </dialog>}
+  const account = useQuery({
+    queryKey: ['me', userId],
+    enabled: isSignedIn === true,
+    queryFn: (): Promise<{ connected: boolean }> => request('/api/me', 'GET'),
+  })
+
+  const connect = useMutation({
+    mutationFn: (): Promise<{ url: string }> => request('/api/telegram/connect', 'POST'),
+    onSuccess: ({ url }) => location.assign(url),
+  })
+
+  if (!isLoaded) return null
+  if (!isSignedIn) return <SignInButton mode="modal"><button>Sign in</button></SignInButton>
+
+  const error = connect.error?.message || (notice && linkErrors[notice])
+
+  function dismissError() {
+    setNotice(null)
+    connect.reset()
+    const url = new URL(location.href)
+    url.searchParams.delete('telegram')
+    history.replaceState(history.state, '', url)
+  }
+
+  return <div className="account">
+    {account.isError && <button onClick={() => account.refetch()}>Retry account</button>}
+    {account.data?.connected && <span><Send /> Telegram connected</span>}
+    {account.data && !account.data.connected && (
+      <button className="connect" disabled={connect.isPending} onClick={() => connect.mutate()}>
+        <Send /> Connect Telegram
+      </button>
+    )}
+    <UserButton />
+    {error && <div className="account-error" role="alert">
+      {error}
+      <button onClick={dismissError}>Dismiss</button>
+    </div>}
   </div>
 }
