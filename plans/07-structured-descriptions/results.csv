@@ -1,0 +1,101 @@
+index,group,host,result,blocks,headings,bullets
+0,random,jobs.ashbyhq.com,json-ld,30,4,21
+1,random,spgi.wd5.myworkdayjobs.com,no content,0,0,0
+2,random,careers.jhuapl.edu,timeout,0,0,0
+3,random,careers.mohawkind.com,container,29,5,15
+4,random,www.paycomonline.net,json-ld,53,2,0
+5,random,job-boards.greenhouse.io,container,53,8,33
+6,random,workforcenow.adp.com,container,40,3,24
+7,random,job-boards.greenhouse.io,container,42,9,20
+8,random,recruiting.ultipro.com,container,27,3,20
+9,random,www.governmentjobs.com,json-ld,19,0,11
+10,random,workforcenow.adp.com,container,17,2,7
+11,random,ats.rippling.com,content,53,8,35
+12,random,jobs.ashbyhq.com,container,36,6,22
+13,random,globalhr.wd5.myworkdayjobs.com,container,49,13,14
+14,random,careers.trccompanies.com,no content,0,0,0
+15,random,entrust.wd1.myworkdayjobs.com,container,55,17,21
+16,random,www.tower-research.com,container,39,5,24
+17,random,lifeattiktok.com,container,40,4,12
+18,random,ats.rippling.com,content,48,7,35
+19,random,jobs.jobvite.com,container,42,5,24
+20,random,nvidia.wd5.myworkdayjobs.com,container,27,3,14
+21,random,jobs.uhsinc.com,timeout,0,0,0
+22,random,jobs.l3harris.com,container,16,6,9
+23,random,jobs.advanced-energy.com,container,49,12,29
+24,random,jobs.bytedance.com,DNS,0,0,0
+25,random,careers.rivian.com,no content,0,0,0
+26,random,job-boards.greenhouse.io,container,35,9,17
+27,random,eonnext.wd3.myworkdayjobs.com,container,43,5,32
+28,random,www.hudsonrivertrading.com,container,26,3,12
+29,random,ultra.wd3.myworkdayjobs.com,container,48,9,22
+30,random,www.tesla.com,no content,0,0,0
+31,random,bostondynamics.wd1.myworkdayjobs.com,container,21,5,12
+32,random,www.tesla.com,no content,0,0,0
+33,random,nvidia.wd5.myworkdayjobs.com,container,27,3,14
+34,random,proofpoint.wd5.myworkdayjobs.com,container,45,9,23
+35,random,job-boards.greenhouse.io,container,20,3,13
+36,random,lifeattiktok.com,container,42,6,14
+37,random,trustage.wd1.myworkdayjobs.com,container,55,9,30
+38,random,huaweicanada.recruitee.com,json-ld,17,5,9
+39,random,merl.clearcompany.com,content,20,4,6
+40,random,hp.wd5.myworkdayjobs.com,container,96,25,57
+41,random,americo.clearcompany.com,content,33,5,19
+42,random,adobe.wd5.myworkdayjobs.com,container,34,12,4
+43,random,boards.greenhouse.io,container,44,9,19
+44,random,jobs.dayforcehcm.com,json-ld,14,0,0
+45,random,job-boards.greenhouse.io,container,30,3,19
+46,random,statsperformacademy.csod.com,no content,0,0,0
+47,random,micron.wd1.myworkdayjobs.com,container,31,4,15
+48,random,pae.wd1.myworkdayjobs.com,container,39,6,25
+49,random,careers.formlabs.com,json-ld,36,3,0
+50,extra,jobs.eu.lever.co,container,30,5,9
+51,extra,jobs.lever.co,container,41,6,31
+52,extra,jobs.lever.co,container,25,3,17
+53,extra,jobs.lever.co,container,30,2,9
+54,extra,jobs.lever.co,container,30,4,21
+55,extra,jobs.lever.co,container,93,10,56
+56,extra,jobs.smartrecruiters.com,container,62,9,40
+57,extra,jobs.smartrecruiters.com,container,41,9,18
+58,extra,jobs.smartrecruiters.com,container,49,13,17
+59,extra,jobs.smartrecruiters.com,container,46,5,28
+60,extra,jobs.smartrecruiters.com,container,58,15,24
+61,extra,jobs.smartrecruiters.com,container,22,11,7
+62,extra,elxb.fa.us2.oraclecloud.com,container,90,39,13
+63,extra,fa-etbx-saasfaprod1.fa.ocs.oraclecloud.com,container,47,10,34
+64,extra,jpmc.fa.oraclecloud.com,container,32,6,17
+65,extra,fa-erqb-saasfaprod1.fa.ocs.oraclecloud.com,container,46,12,25
+66,extra,iawmqy.fa.ocs.oraclecloud.com,container,33,11,12
+67,extra,careers-peraton.icims.com,DNS,0,0,0
+68,extra,careers-humanscale.icims.com,DNS,0,0,0
+69,extra,careers-ice.icims.com,DNS,0,0,0
+70,extra,element-ext-row.icims.com,DNS,0,0,0
+71,extra,careers-gdms.icims.com,DNS,0,0,0
+72,extra,job-boards.greenhouse.io,container,34,6,26
+73,extra,job-boards.greenhouse.io,container,55,9,34
+74,extra,job-boards.greenhouse.io,container,41,7,24
+75,extra,job-boards.greenhouse.io,container,47,7,32
+76,extra,boards.greenhouse.io,container,21,4,10
+77,extra,job-boards.greenhouse.io,no content,0,0,0
+78,extra,jobs.ashbyhq.com,container,29,5,16
+79,extra,jobs.ashbyhq.com,container,34,8,18
+80,extra,jobs.ashbyhq.com,json-ld,48,8,28
+81,extra,jobs.ashbyhq.com,container,31,5,23
+82,extra,jobs.ashbyhq.com,container,58,10,39
+83,extra,jobs.ashbyhq.com,container,15,3,7
+84,extra,amazon.jobs,container,22,2,14
+85,extra,lifeattiktok.com,container,39,6,9
+86,extra,accenture.pinpointhq.com,json-ld,83,9,38
+87,extra,careers.nintendo.com,no content,0,0,0
+88,extra,www.paycomonline.net,json-ld,51,2,0
+89,extra,www.governmentjobs.com,json-ld,31,5,18
+90,extra,jobs.teradyne.com,container,40,4,20
+91,extra,www.google.com,content,34,5,12
+92,extra,jobs.apple.com,container,18,4,11
+93,extra,careers.skyworksinc.com,container,35,5,22
+94,extra,www.tesla.com,no content,0,0,0
+95,extra,lifeattiktok.com,container,38,5,10
+96,extra,wd3.myworkdaysite.com,container,26,4,15
+97,extra,www.citadel.com,json-ld,2,0,0
+98,extra,drhorton.taleo.net,container,33,3,26
+99,extra,amazon.jobs,container,29,2,15

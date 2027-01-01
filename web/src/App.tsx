@@ -1,3 +1,4 @@
+import { JobDescription } from './JobDescription'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -77,10 +78,7 @@ function JobDetail({ job, onBack }: { job: Job; onBack: () => void }) {
     </div>
     {mutation.isError && <p role="alert">Couldn’t update this job. Try again.</p>}
 
-    <h3>About the role</h3>
-    <p>{job.description}</p>
-    <h3>Requirements</h3>
-    <ul>{job.requirements.map(item => <li key={item}>{item}</li>)}</ul>
+    <JobDescription blocks={job.description.blocks} />
 
     <div className="resume">
       <FileText />

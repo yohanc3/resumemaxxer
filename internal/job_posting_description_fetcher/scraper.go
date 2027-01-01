@@ -48,90 +48,85 @@ func (s *Scraper) Close() error {
 	return err
 }
 
-func (s *Scraper) GetPageText(ctx context.Context, url string) (string, error) {
-
-	url, err := s.NormalizeURL(ctx, url)
+func postingURL(rawURL string) (string, error) {
+	target, err := url.Parse(rawURL)
 	if err != nil {
 		return "", err
 	}
+	host := target.Hostname()
+	switch {
+	case host == "jobs.ashbyhq.com" || strings.HasSuffix(host, ".csod.com"):
+		target.Path = strings.TrimSuffix(strings.TrimRight(target.Path, "/"), "/application")
+	case host == "jobs.lever.co" || host == "jobs.eu.lever.co" || strings.HasSuffix(host, ".clearcompany.com"):
+		target.Path = strings.TrimSuffix(strings.TrimRight(target.Path, "/"), "/apply")
+	}
+	return target.String(), nil
+}
 
-	// Create browser page at given url
+func (s *Scraper) Description(ctx context.Context, rawURL string) (Description, error) {
+	target, err := postingURL(rawURL)
+	if err != nil {
+		return Description{}, err
+	}
 	pageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	page, err := s.browser.Context(pageCtx).Page(proto.TargetCreateTarget{URL: url})
+	page, err := s.browser.Context(pageCtx).Page(proto.TargetCreateTarget{URL: target})
 	if err != nil {
-		return "", fmt.Errorf("error when opening browser page: %w", err)
+		return Description{}, fmt.Errorf("open job page: %w", err)
 	}
 	defer func() {
 		closeCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		_ = page.Context(closeCtx).Close()
 	}()
-
-	// Create a shallow copy of page to control page stablization timeout
-	stablePage := page.Context(ctx).Timeout(time.Second * 30)
-	defer stablePage.CancelTimeout()
-
-	err = stablePage.WaitLoad()
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("stable page timed out on wait load: %w", err)
-		}
-		return "", fmt.Errorf("error when waiting on page load: %w", err)
+	// The description can be ready while a third-party widget is still loading.
+	if err = page.WaitDOMStable(500*time.Millisecond, 0.05); err != nil {
+		return Description{}, err
 	}
 
-	err = stablePage.WaitDOMStable(time.Millisecond*500, 0.05)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("stable page timed out on wait dom stable: %w", err)
+	// Client-rendered boards can briefly show a stable but empty shell.
+	const lastAttempt = 8
+	for attempt := 0; attempt <= lastAttempt; attempt++ {
+		markup, err := page.HTML()
+		if err != nil {
+			return Description{}, err
 		}
-		return "", fmt.Errorf("error when waiting for dom to stabilize: %w", err)
-	}
-
-	// Create a shallow copy of stable page to control page scraping timeout
-	scrapePage := page.Context(ctx).Timeout(time.Second * 10)
-
-	pageText := ""
-	paragraphs, err := scrapePage.Elements("h1, h2, h3, h4, p, li")
-
-	if err == nil {
-		for _, p := range paragraphs {
-
-			var text string
-
-			text, err = p.Text()
-			if err != nil {
-				break
+		d, err := extract(markup)
+		// Workday often embeds one long JSON-LD paragraph before rendering the lists.
+		if err == nil && (len(d.Blocks) > 1 || attempt >= 3) {
+			return d, nil
+		}
+		if err != nil && !errors.Is(err, errNoDescription) {
+			return Description{}, err
+		}
+		if strings.Contains(markup, "grnhse_iframe") {
+			if embedded, err := greenhouseFrame(page); err == nil {
+				return embedded, nil
 			}
-
-			pageText += "\n" + text
 		}
-
+		if attempt < lastAttempt {
+			select {
+			case <-pageCtx.Done():
+				return Description{}, pageCtx.Err()
+			case <-time.After(time.Second):
+			}
+		}
 	}
-
-	scrapePage.CancelTimeout()
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "", fmt.Errorf("scrape page timed out: %w", err)
-	} else if err != nil {
-		return "", fmt.Errorf("scrape page failed: %w", err)
-	}
-
-	return pageText, nil
+	return Description{}, errNoDescription
 }
 
-func (s *Scraper) NormalizeURL(ctx context.Context, originalURL string) (string, error) {
-	normalizedURL, err := url.Parse(originalURL)
+func greenhouseFrame(page *rod.Page) (Description, error) {
+	frames, err := page.Elements("iframe#grnhse_iframe")
+	if err != nil || len(frames) != 1 {
+		return Description{}, errNoDescription
+	}
+	frame, err := frames[0].Frame()
 	if err != nil {
-		return "", err
+		return Description{}, err
 	}
-
-	if strings.Contains(originalURL, "ashbyhq") {
-		normalizedURL.Path = strings.TrimSuffix(normalizedURL.Path, "/application")
+	body, err := frame.HTML()
+	if err != nil {
+		return Description{}, err
 	}
-
-	return normalizedURL.String(), nil
-}
-
-func NormalizeText(s string) string {
-	return strings.ReplaceAll(strings.Join(strings.Fields(s), " "), "\n\n", "\n")
+	return extract(body)
 }

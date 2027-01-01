@@ -3,6 +3,7 @@ package jobpostingdescriptionfetcher
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -64,7 +65,7 @@ func (j *JobDescriptionFetcher) processMissingJobDescriptions(ctx context.Contex
 		// Check for work before claiming rows so a failed launch leaves jobs enqueued.
 		var pending bool
 		err := j.db.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM job_description_fetch_queue WHERE status = 'enqueued'
+			SELECT 1 FROM job_description_fetch_queue WHERE status = 'enqueued' AND retry_at <= now()
 		)`).Scan(&pending)
 		if err != nil || !pending {
 			return err
@@ -102,69 +103,47 @@ func (j *JobDescriptionFetcher) processMissingJobDescriptions(ctx context.Contex
 			defer metrics.ScraperActiveWorkers.Dec()
 
 			start := time.Now()
-			jobDescription, err := j.fetchJobDescription(ctx, job)
+			description, err := j.scraper.Description(ctx, job.url)
 			metrics.ScraperDuration.Observe(time.Since(start).Seconds())
-			if err != nil {
-				slog.ErrorContext(ctx, "error when getting job description", slog.String("error", err.Error()))
+			if err == nil {
+				err = j.saveJobDescription(ctx, description, job)
 			}
-
-			err = j.saveJobDescription(ctx, jobDescription, job)
 			if err != nil {
-				slog.ErrorContext(ctx, fmt.Sprintf("error when saving job description: %v, ", err.Error()), "job id", job.job_posting_id)
+				slog.WarnContext(ctx, "job description unavailable", "job", job.job_posting_id, "error", err)
+				if err := j.retryDescription(ctx, job.job_posting_id); err != nil {
+					slog.ErrorContext(ctx, "reschedule description", "error", err)
+				}
 			}
-
 		}(job)
 	}
-
 	return nil
 }
 
-func (j *JobDescriptionFetcher) fetchJobDescription(ctx context.Context, jobDescriptionURL *MissingJobDescriptionURL) (string, error) {
-
-	slog.Log(ctx, slog.LevelInfo, "fetching job description", slog.String("job data: ", fmt.Sprintf("%+v", jobDescriptionURL)))
-
-	bodyText, err := j.scraper.GetPageText(ctx, jobDescriptionURL.url)
-	if err != nil {
-		return "", fmt.Errorf("error when fetching page text. error: %w", err)
-	}
-
-	return bodyText, nil
+// An empty string passes the delegator's IS NOT NULL check. Leave the posting
+// untouched and retry after five and ten minutes before marking it failed.
+func (j *JobDescriptionFetcher) retryDescription(ctx context.Context, id string) error {
+	_, err := j.db.ExecContext(ctx, `
+		UPDATE job_description_fetch_queue
+		SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'enqueued' END,
+		    retry_at = now() + attempts * interval '5 minutes'
+		WHERE job_posting_id = $1 AND status = 'processing'`, id)
+	return err
 }
 
-func (j *JobDescriptionFetcher) saveJobDescription(ctx context.Context, jobDescription string, job *MissingJobDescriptionURL) error {
-
-	tx, err := j.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("error when beginning tx before saving job descriptions")
-	}
-
-	defer tx.Rollback()
-
-	result, err := tx.ExecContext(ctx, `
-		UPDATE job_postings 
-		SET formatted_description = $1
-		WHERE job_postings.id = $2
-		`, jobDescription, job.job_posting_id)
+func (j *JobDescriptionFetcher) saveJobDescription(ctx context.Context, d Description, job *MissingJobDescriptionURL) error {
+	data, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
-
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-
-	var rowsAffected int64
-
-	rowsAffected, err = result.RowsAffected()
-	if err != nil {
-		return err
-	}
-
-	if rowsAffected > 0 {
-		slog.InfoContext(ctx, "successfullly saved formatted job description", slog.String("job_posting_id", job.job_posting_id))
-	}
-
-	return nil
+	// Commit both representations and finish the queue entry in one statement.
+	_, err = j.db.ExecContext(ctx, `
+		WITH saved AS (
+			UPDATE job_postings SET formatted_description = $1, structured_description = $2::jsonb
+			WHERE id = $3 RETURNING id
+		)
+		UPDATE job_description_fetch_queue q SET status = 'processed', fulfilled_at = now()
+		FROM saved WHERE q.job_posting_id = saved.id`, d.Text(), string(data), job.job_posting_id)
+	return err
 }
 
 func (j *JobDescriptionFetcher) getMissingJobDescriptionsURLs(ctx context.Context) ([]*MissingJobDescriptionURL, error) {
@@ -181,13 +160,13 @@ func (j *JobDescriptionFetcher) getMissingJobDescriptionsURLs(ctx context.Contex
 				SELECT j.url, q.id AS queue_id, q.job_posting_id
 				FROM job_description_fetch_queue AS q
 				JOIN job_postings AS j ON j.id = q.job_posting_id
-				WHERE q.status = 'enqueued'
+				WHERE q.status = 'enqueued' AND q.retry_at <= now()
 				ORDER BY q.created_at
 				LIMIT $1
 				FOR UPDATE OF q SKIP LOCKED
 			)
 			UPDATE job_description_fetch_queue AS q
-			SET status = 'processing'
+			SET status = 'processing', attempts = attempts + 1
 			FROM descriptions_jobs AS d
 			WHERE q.id = d.queue_id
 			RETURNING d.url, d.job_posting_id
